@@ -8,11 +8,14 @@ import com.carlom.klardrop.common.communication.router.MessagesRouter
 import com.carlom.klardrop.common.discovery.CurrentDeviceProvider
 import com.carlom.klardrop.common.discovery.DeviceConnection
 import com.carlom.klardrop.common.discovery.DeviceInfo
+import com.carlom.klardrop.common.discovery.LanOverBleDiscovery
 import com.carlom.klardrop.common.discovery.VisibleDevices
 import com.carlom.klardrop.common.trust.TrustManager
 import com.carlom.klardrop.common.utils.log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
@@ -35,6 +38,12 @@ internal class BleServerListener internal constructor(
   private val trustManager: TrustManager,
   private val ackTimeoutConfig: AckTimeoutConfig = AckTimeoutConfig.DEFAULT,
   private val heartbeatConfig: HeartbeatConfig = HeartbeatConfig.DEFAULT,
+  /** Our TCP server's bound port (0 while unknown), sent so the central can dial us on the LAN. */
+  private val serverPort: StateFlow<Int> = MutableStateFlow(0),
+  /** This device's LAN IPv4 addresses, sent in the handshake reply (LAN discovery over BLE). */
+  private val lanAddresses: suspend () -> List<String> = { emptyList() },
+  /** Called with the central's handshake once the BLE session is authenticated. */
+  private val onBleHandshake: (HandshakeMessage) -> Unit = {},
 ) {
 
   private val scope = coroutines.newScope(SupervisorJob() + coroutines.ioDispatcher)
@@ -101,6 +110,8 @@ internal class BleServerListener internal constructor(
           deviceType = self.deviceType,
           supportsEncryption = true,
           claimsTrust = trustManager.isTrusted(clientHandshake.deviceId),
+          listenPort = serverPort.value,
+          lanAddresses = runCatching { LanOverBleDiscovery.lanHints(lanAddresses()) }.getOrDefault(emptyList()),
         ),
         serializer,
       )
@@ -136,6 +147,8 @@ internal class BleServerListener internal constructor(
         peerId = clientHandshake.deviceId,
         peerClaimsTrust = clientHandshake.claimsTrust,
       )
+      // The central may share a LAN that blocks mDNS: try the addresses it sent over BLE.
+      runCatching { onBleHandshake(clientHandshake) }
     } catch (t: Throwable) {
       log(TAG, "Handshake failed with BLE central ${session.deviceId}: ${t.message}", t)
       bridge.close()

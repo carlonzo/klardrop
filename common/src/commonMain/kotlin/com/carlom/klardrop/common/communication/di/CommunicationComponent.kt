@@ -32,6 +32,7 @@ import com.carlom.klardrop.common.mdns.NearbyReceiverConnectionHandler
 import com.carlom.klardrop.common.network.NetworkLifecycleMonitor
 import com.carlom.klardrop.common.persistence.KnownEndpointsRepository
 import com.carlom.klardrop.common.persistence.MessageRepository
+import com.carlom.klardrop.common.discovery.LanOverBleDiscovery
 import com.carlom.klardrop.common.discovery.TailnetDiscovery
 import com.carlom.klardrop.common.receiver.MessageReceiver
 import com.carlom.klardrop.common.receiver.MessageReceiverImpl
@@ -168,6 +169,22 @@ internal class CommunicationModule(
       bleTransport,
       serverPort,
       knownEndpoints,
+      lanAddresses = ownLanAddresses,
+      onBleHandshake = { lanOverBleDiscovery.onBleHandshake(it) },
+    )
+  }
+
+  /** LAN discovery over Bluetooth: probes the LAN addresses a peer sends in its BLE handshake. */
+  private val lanOverBleDiscovery by lazy {
+    LanOverBleDiscovery(
+      coroutines = coroutines,
+      visibleDevices = visibleDevices,
+      currentDeviceProvider = currentDeviceProvider,
+      defaultPort = defaultListenPort,
+      probe = client::probeHandshake,
+      ownLanAddresses = ownLanAddresses,
+      knownEndpoints = knownEndpoints,
+      isTrusted = trustManager::isTrusted,
     )
   }
 
@@ -184,6 +201,9 @@ internal class CommunicationModule(
         trustManager = trustManager,
         ackTimeoutConfig = ackTimeoutConfig,
         heartbeatConfig = heartbeatConfig,
+        serverPort = serverPort,
+        lanAddresses = ownLanAddresses,
+        onBleHandshake = { lanOverBleDiscovery.onBleHandshake(it) },
       )
     }
   }

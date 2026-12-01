@@ -52,6 +52,14 @@ internal data class HandshakeMessage(
    */
   @ProtoNumber(11)
   internal val tailnetAddresses: List<String> = emptyList(),
+  /**
+   * The sender's LAN IPv4 addresses, sent only over BLE: when the LAN blocks mDNS, Bluetooth is the
+   * only discovery channel, and these let the receiver probe whether the same device is also
+   * reachable over the LAN (see [com.carlom.klardrop.common.discovery.LanOverBleDiscovery]).
+   * Empty on TCP handshakes, when the sender has no LAN address, or from older builds.
+   */
+  @ProtoNumber(12)
+  internal val lanAddresses: List<String> = emptyList(),
 ) : Message() {
   @ProtoNumber(9)
   override val type: MessageType = MessageType.HANDSHAKE

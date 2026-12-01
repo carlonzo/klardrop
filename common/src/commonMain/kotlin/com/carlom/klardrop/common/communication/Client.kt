@@ -8,6 +8,7 @@ import com.carlom.klardrop.common.communication.router.MessagesRouter
 import com.carlom.klardrop.common.discovery.CurrentDeviceProvider
 import com.carlom.klardrop.common.discovery.DeviceConnection
 import com.carlom.klardrop.common.discovery.VisibleDevices
+import com.carlom.klardrop.common.discovery.LanOverBleDiscovery
 import com.carlom.klardrop.common.discovery.localTailnetIpv4s
 import com.carlom.klardrop.common.discovery.recordHandshake
 import com.carlom.klardrop.common.persistence.KnownEndpointsRepository
@@ -163,6 +164,10 @@ internal class ClientImpl internal constructor(
   private val serverPort: StateFlow<Int> = MutableStateFlow(0),
   /** Persists the peer's port and tailnet addresses after an authenticated dial. */
   private val knownEndpoints: KnownEndpointsRepository? = null,
+  /** This device's LAN IPv4 addresses, sent in BLE handshakes so the peer can find us on the LAN. */
+  private val lanAddresses: suspend () -> List<String> = { emptyList() },
+  /** Called with the peer's handshake once a BLE session is authenticated (LAN discovery over BLE). */
+  private val onBleHandshake: (HandshakeMessage) -> Unit = {},
 ) : Client {
 
   private val clientScope = coroutines.newScope(SupervisorJob() + coroutines.ioDispatcher)
@@ -725,6 +730,7 @@ internal class ClientImpl internal constructor(
             supportsEncryption = true,
             listenPort = serverPort.value,
             claimsTrust = trustManager.isTrusted(deviceId),
+            lanAddresses = bleLanHints(),
           ),
           serializer,
         )
@@ -795,6 +801,8 @@ internal class ClientImpl internal constructor(
           peerClaimsTrust = serverHandshake.claimsTrust,
         )
         connectionJob.complete(ConnectOutcome.Connected)
+        // The peer may share a LAN that blocks mDNS: try the addresses it sent over BLE.
+        runCatching { onBleHandshake(serverHandshake) }
       }
     } catch (t: Throwable) {
       bridge.close()
@@ -802,4 +810,10 @@ internal class ClientImpl internal constructor(
     }
     }
   }
+
+  private suspend fun bleLanHints(): List<String> =
+    runCatching { LanOverBleDiscovery.lanHints(lanAddresses()) }
+      .onFailure { log("Client", "Could not read LAN addresses for the BLE handshake", it) }
+      .getOrDefault(emptyList())
+
 }

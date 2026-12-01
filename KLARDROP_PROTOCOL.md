@@ -42,6 +42,7 @@ picks the best transport per connection.
 | **Bluetooth Low Energy (BLE)** | Service-UUID scan | Wi-Fi unreachable; falls back to BLE GATT | Slow (L2CAP: 8 KB chunks; GATT fallback: ≤ ~244-byte chunks) |
 | **Klardrop TCP over Tailscale** | Unicast probe of tailnet peers (`TailnetDiscovery`) | Peers on the same tailnet but not the same LAN | Fast |
 | **Klardrop TCP, manually added** | Short code, IP or QR, then unicast probe | Same LAN but mDNS blocked (e.g. campus Wi-Fi) | Fast |
+| **Klardrop TCP, learnt over BLE** | LAN IPv4s in the BLE handshake, then unicast probe (`LanOverBleDiscovery`) | Same LAN but mDNS blocked, peers in Bluetooth range | Fast |
 
 ### Tailscale
 
@@ -94,9 +95,28 @@ by hand:
   addresses, and not for peers already reachable. Saved LAN addresses expire after 14 days (the
   endpoint after 30) unless a new manual add or a sweep answer from the same device id refreshes
   them.
-- **Privacy.** LAN addresses are stored only by the manual-add path; a handshake stores only tailnet
-  addresses and never refreshes saved LAN addresses, so Klardrop does not unicast-probe every café
-  peer forever. A manually stored address is removed from any other endpoint (DHCP reuse).
+- **Privacy.** LAN addresses are stored only by the manual-add path and, for paired peers, by LAN
+  discovery over BLE (below); a TCP handshake stores only tailnet addresses and never refreshes saved
+  LAN addresses, so Klardrop does not unicast-probe every café peer forever. A stored LAN address is
+  removed from any other endpoint (DHCP reuse).
+
+### LAN discovery over Bluetooth
+
+When the LAN blocks mDNS, BLE is the only automatic way to find a peer, but the transfer should
+still go over the (much faster) LAN when both devices are on it:
+
+- **Hints.** Both BLE handshake messages (central's greeting and peripheral's reply) carry the
+  sender's `listenPort` and its LAN IPv4s in `lanAddresses` (field 12; the same addresses manual
+  add shows, max 4, no loopback/link-local/CGNAT/IPv6). TCP handshakes leave it empty. Older
+  builds ignore the field and send none.
+- **Probe.** Once the BLE session is authenticated (after UKEY2), `LanOverBleDiscovery` probes the
+  peer's hints, on the hinted port and on `47470`, in parallel; the first answer in the peer's order
+  that identifies as the same device id wins. Only hints sharing their first two octets with one of
+  this device's LAN addresses are probed, so a peer can't steer us at arbitrary hosts.
+- **Result.** The answering endpoint is added to the peer's visible-device entry as a Klardrop TCP
+  connection; the Messenger then upgrades the BLE link to TCP for the next transfer. For paired
+  peers the address is also saved like a manual add (so the `TailnetDiscovery` sweep re-probes it
+  after the BLE link is gone); unpaired peers are never persisted.
 
 ### Bluetooth as a fallback medium
 
