@@ -19,17 +19,25 @@
 # `dpkg --add-architecture arm64` makes `apt-get update` request binary-arm64
 # and exit 100 on the 404.
 #
-# arm64 packages are taken from snapshot.ubuntu.com at one timestamp, not from
-# the live ports.ubuntu.com mirror. ports is a separate mirror and lags the
-# amd64 archive: apt then co-installs Multi-Arch: same packages (libssl-dev,
-# libc6, gcc-16-base, ...) only by downgrading the host copies, and Ubuntu
-# 26.04's apt exits 100 because -y was given without --allow-downgrades.
-# Downgrading binutils, libstdc++6, and libssl-dev under the Kotlin/Native
-# link is the wrong fix. A snapshot publishes amd64 and arm64 together, so the
-# arm64 versions match the host (or are newer, which apt may upgrade to).
-# This script never passes --allow-downgrades. If the host image is newer
-# than every published arm64 build, the arm64 debs are unpacked into the
-# multiarch directories and the host dpkg database is left alone.
+# arm64 packages are taken from one snapshot.ubuntu.com timestamp so they match
+# the host. ports.ubuntu.com is a separate mirror and lags the amd64 archive:
+# apt then co-installs Multi-Arch: same packages (libssl-dev, libc6,
+# gcc-16-base, ...) only by downgrading the host copies, and Ubuntu 26.04's apt
+# exits 100 because -y was given without --allow-downgrades. Downgrading
+# binutils, libstdc++6, and libssl-dev under the Kotlin/Native link is the
+# wrong fix. A snapshot publishes amd64 and arm64 together, so the arm64
+# versions match the host (or are newer, which apt may upgrade to).
+#
+# snapshot.ubuntu.com intermittently returns 404/500/502/503 for indexes and
+# debs that exist. A failed pocket is not an empty pocket: skipping it drops
+# the newest package versions and the script either declares a current snapshot
+# older than the host or gives up with "could not choose an arm64 snapshot".
+# arm64_archive.py retries those statuses, ignores an incomplete index, and
+# requests an hour-aligned snapshot id. If no snapshot index can be read, it
+# uses ports.ubuntu.com the same way. This script never passes
+# --allow-downgrades. When every readable archive is older than the host, the
+# arm64 debs are unpacked into the multiarch directories and the host dpkg
+# database is left alone.
 #
 # GitHub's Ubuntu images do not name archive.ubuntu.com in the source
 # entry itself: deb822 URIs are `mirror+file:/etc/apt/apt-mirrors.txt`, and
@@ -38,6 +46,9 @@
 # and deb822, any mirror hostname — to amd64, and add an arm64 snapshot source.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+export PYTHONUNBUFFERED=1
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ "$(dpkg --print-architecture)" != "amd64" ]; then
   echo "error: this script cross-installs arm64 libraries onto an amd64 host" >&2
@@ -376,159 +387,101 @@ arm_packages=(
   libsystemd-dev:arm64
 )
 
-# stdout: snapshot id. exit 0 = arm64 versions are >= installed (safe to
-# apt-install). exit 2 = newest snapshot is older than the host (do not
-# apt-install; unpack instead).
+# readelf comes from the host binutils. Install it before the arm64 source
+# exists, so a later unpack cannot be offered a downgrade of the host copy.
+if ! command -v readelf >/dev/null 2>&1; then
+  sudo apt-get update -o Acquire::Retries=5
+  sudo apt-get install -y -o Acquire::Retries=5 binutils
+fi
+
+# stdout: "snapshot <id>" or "ports".
+# exit 0 = arm64 versions are >= installed (safe to apt-install).
+# exit 2 = the chosen archive is older than the host (unpack instead).
 set +e
-snapshot_id="$(python3 - "$codename" "${sync_packages[@]}" <<'PY'
-import gzip
-import subprocess
-import sys
-import urllib.request
-from datetime import datetime, timedelta, timezone
-
-codename = sys.argv[1]
-packages = sys.argv[2:]
-
-
-def installed(pkg: str):
-    result = subprocess.run(
-        ["dpkg-query", "-W", "-f", "${Version}", pkg],
-        capture_output=True,
-        text=True,
-    )
-    version = result.stdout.strip()
-    if result.returncode != 0 or not version:
-        return None
-    return version
-
-
-def version_cmp(left: str, op: str, right: str) -> bool:
-    return subprocess.run(
-        ["dpkg", "--compare-versions", left, op, right]
-    ).returncode == 0
-
-
-installed_versions = {}
-for pkg in packages:
-    version = installed(pkg)
-    if version is not None:
-        installed_versions[pkg] = version
-        print(f"installed {pkg} {version}", file=sys.stderr)
-
-
-def fetch(snapshot: str) -> dict[str, str]:
-    versions: dict[str, str] = {}
-    pockets = (codename, f"{codename}-updates", f"{codename}-security")
-    for pocket in pockets:
-        for component in ("main", "universe"):
-            url = (
-                f"https://snapshot.ubuntu.com/ubuntu/{snapshot}"
-                f"/dists/{pocket}/{component}/binary-arm64/Packages.gz"
-            )
-            request = urllib.request.Request(
-                url, headers={"User-Agent": "klardrop-arm64-cross-deps"}
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=90) as response:
-                    payload = gzip.decompress(response.read()).decode(
-                        "utf-8", "replace"
-                    )
-            except Exception as exc:
-                print(f"note: {url} ({exc})", file=sys.stderr)
-                continue
-            name = None
-            for line in payload.splitlines():
-                if line.startswith("Package: "):
-                    name = line[len("Package: ") :].strip()
-                elif line.startswith("Version: ") and name:
-                    version = line[len("Version: ") :].strip()
-                    previous = versions.get(name)
-                    if previous is None or version_cmp(version, "gt", previous):
-                        versions[name] = version
-                    name = None
-                elif line == "":
-                    name = None
-    return versions
-
-
-def classify(versions: dict[str, str]) -> str:
-    if not installed_versions:
-        return "eq"
-    any_newer = False
-    for pkg, have in installed_versions.items():
-        arm = versions.get(pkg)
-        if arm is None:
-            print(f"snapshot missing {pkg}", file=sys.stderr)
-            return "missing"
-        if version_cmp(arm, "lt", have):
-            print(f"{pkg}: arm64 {arm} < installed {have}", file=sys.stderr)
-            return "older"
-        if version_cmp(arm, "gt", have):
-            any_newer = True
-            print(f"{pkg}: arm64 {arm} > installed {have}", file=sys.stderr)
-        else:
-            print(f"{pkg}: arm64 {arm} == installed", file=sys.stderr)
-    return "ge" if any_newer else "eq"
-
-
-now = datetime.now(timezone.utc)
-# A few minutes back so the snapshot object exists; then a short walk if that
-# timestamp was not published. Older than the first readable snapshot cannot
-# be newer than the host, so the walk stops on "older".
-candidates = []
-for minutes in (20, 60, 180, 720, 1440):
-    candidates.append((now - timedelta(minutes=minutes)).strftime("%Y%m%dT%H%M%SZ"))
-
-for snapshot in candidates:
-    print(f"checking snapshot {snapshot}", file=sys.stderr)
-    versions = fetch(snapshot)
-    if not versions:
-        continue
-    kind = classify(versions)
-    if kind == "missing":
-        continue
-    if kind == "older":
-        print(snapshot)
-        sys.exit(2)
-    print(snapshot)
-    sys.exit(0)
-
-print("no readable arm64 snapshot", file=sys.stderr)
-sys.exit(1)
-PY
-)"
-snapshot_rc=$?
+source_spec="$(python3 "$script_dir/arm64_archive.py" choose "$codename" "${sync_packages[@]}")"
+source_rc=$?
 set -e
-printf '%s\n' "$snapshot_id" >&2
-if [ "$snapshot_rc" -ne 0 ] && [ "$snapshot_rc" -ne 2 ]; then
-  echo "error: could not choose an arm64 snapshot" >&2
+printf '%s\n' "$source_spec" >&2
+if [ "$source_rc" -ne 0 ] && [ "$source_rc" -ne 2 ]; then
+  echo "error: could not choose an arm64 archive" >&2
   exit 1
 fi
-if [[ ! "$snapshot_id" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
-  echo "error: bad snapshot id '$snapshot_id'" >&2
-  exit 1
-fi
+case "$source_spec" in
+  snapshot\ *)
+    snapshot_id="${source_spec#snapshot }"
+    if [[ ! "$snapshot_id" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+      echo "error: bad snapshot id '$snapshot_id'" >&2
+      exit 1
+    fi
+    base_url="https://snapshot.ubuntu.com/ubuntu/${snapshot_id}"
+    ;;
+  ports)
+    base_url="https://ports.ubuntu.com/ubuntu-ports"
+    ;;
+  *)
+    echo "error: bad arm64 source '$source_spec'" >&2
+    exit 1
+    ;;
+esac
 
 # Drop a previous live-ports source. Leaving it enabled lets apt prefer the
-# lagged arm64 publish over the snapshot and bring the downgrade back.
-sudo rm -f /etc/apt/sources.list.d/arm64-ports.sources
-sudo tee /etc/apt/sources.list.d/arm64-cross.sources >/dev/null <<EOF
+# lagged arm64 publish over the chosen archive and bring the downgrade back.
+sudo rm -f /etc/apt/sources.list.d/arm64-ports.sources \
+  /etc/apt/sources.list.d/arm64-cross.sources
+
+write_arm64_source() {
+  sudo tee /etc/apt/sources.list.d/arm64-cross.sources >/dev/null <<EOF
 Types: deb
-URIs: https://snapshot.ubuntu.com/ubuntu/${snapshot_id}
+URIs: ${base_url}
 Suites: ${codename} ${codename}-updates ${codename}-security
 Components: main universe
 Architectures: arm64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 Snapshot: no
 EOF
+}
 
-sudo apt-get update
+apt_update() {
+  local attempt
+  for attempt in 1 2 3 4; do
+    if sudo apt-get update \
+      -o Acquire::Retries=5 \
+      -o Acquire::http::Timeout=30 \
+      -o Acquire::https::Timeout=30; then
+      return 0
+    fi
+    echo "apt-get update failed (attempt ${attempt})" >&2
+    sleep $((attempt * 3))
+  done
+  return 1
+}
+
+use_apt=0
+if [ "$source_rc" -eq 0 ]; then
+  write_arm64_source
+  if apt_update; then
+    use_apt=1
+  else
+    echo "apt-get update failed; unpacking arm64 debs from ${base_url}" >&2
+    sudo rm -f /etc/apt/sources.list.d/arm64-cross.sources
+  fi
+else
+  echo "arm64 archive is older than the host; unpacking from ${base_url}" >&2
+fi
 
 install_from_apt() {
-  sudo apt-get install -y \
-    binutils \
-    "${arm_packages[@]}"
+  local attempt
+  for attempt in 1 2 3 4; do
+    if sudo apt-get install -y \
+      -o Acquire::Retries=5 \
+      binutils \
+      "${arm_packages[@]}"; then
+      return 0
+    fi
+    echo "apt-get install failed (attempt ${attempt})" >&2
+    sleep $((attempt * 3))
+  done
+  return 1
 }
 
 simulate_install() {
@@ -574,121 +527,8 @@ unpack_arm64_debs() {
   work="$(mktemp -d)"
   root="$work/root"
   mkdir -p "$root"
-  python3 - "$codename" "$snapshot_id" "$root" "${arm_packages[@]}" <<'PY'
-import gzip
-import os
-import subprocess
-import sys
-import urllib.request
-
-codename, snapshot, root = sys.argv[1], sys.argv[2], sys.argv[3]
-wanted = [pkg.split(":", 1)[0] for pkg in sys.argv[4:]]
-base = f"https://snapshot.ubuntu.com/ubuntu/{snapshot}"
-index = {}
-
-
-def version_cmp(left: str, op: str, right: str) -> bool:
-    return subprocess.run(
-        ["dpkg", "--compare-versions", left, op, right]
-    ).returncode == 0
-
-
-for pocket in (codename, f"{codename}-updates", f"{codename}-security"):
-    for component in ("main", "universe"):
-        url = f"{base}/dists/{pocket}/{component}/binary-arm64/Packages.gz"
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "klardrop-arm64-cross-deps"}
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=90) as response:
-                payload = gzip.decompress(response.read()).decode("utf-8", "replace")
-        except Exception as exc:
-            print(f"note: {url} ({exc})", file=sys.stderr)
-            continue
-        record = {}
-        last_key = None
-
-        def store(record: dict) -> None:
-            name = record.get("Package")
-            version = record.get("Version")
-            filename = record.get("Filename")
-            if not name or not version or not filename:
-                return
-            previous = index.get(name)
-            if previous is None or version_cmp(version, "gt", previous["Version"]):
-                index[name] = record
-
-        for line in payload.splitlines():
-            if line == "":
-                store(record)
-                record = {}
-                last_key = None
-                continue
-            if line[:1].isspace():
-                if last_key is not None and line.strip():
-                    record[last_key] = record.get(last_key, "") + " " + line.strip()
-                continue
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            last_key = key
-            record[key] = value.strip()
-        store(record)
-
-
-def depend_options(field: str) -> list[list[str]]:
-    groups = []
-    for part in field.split(","):
-        options = []
-        for alt in part.split("|"):
-            token = alt.strip().split(" ", 1)[0]
-            if token:
-                options.append(token.split(":", 1)[0])
-        if options:
-            groups.append(options)
-    return groups
-
-
-selected = []
-seen = set()
-
-
-def walk(name: str) -> None:
-    if name in seen:
-        return
-    record = index.get(name)
-    if record is None:
-        print(f"unresolved arm64 dependency {name}", file=sys.stderr)
-        return
-    seen.add(name)
-    selected.append(record)
-    for options in depend_options(record.get("Depends", "")):
-        for option in options:
-            if option in index:
-                walk(option)
-                break
-
-
-for name in wanted:
-    walk(name)
-
-os.makedirs(root, exist_ok=True)
-for record in selected:
-    filename = record["Filename"]
-    if not filename.endswith("_arm64.deb"):
-        continue
-    dest = os.path.join(root, os.path.basename(filename))
-    url = f"{base}/{filename}"
-    print(f"fetch {url}", file=sys.stderr)
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "klardrop-arm64-cross-deps"}
-    )
-    with urllib.request.urlopen(request, timeout=120) as response:
-        with open(dest, "wb") as handle:
-            handle.write(response.read())
-    subprocess.run(["dpkg-deb", "-x", dest, root], check=True)
-print(f"unpacked {len(selected)} arm64 packages", file=sys.stderr)
-PY
+  python3 "$script_dir/arm64_archive.py" unpack \
+    "$codename" "$base_url" "$root" "${arm_packages[@]}"
 
   copy_tree() {
     local src="$1" dest="$2"
@@ -719,30 +559,27 @@ PY
       fi
     done < <(find "$root/usr/include" -print0)
   fi
-  if ! command -v readelf >/dev/null 2>&1; then
-    sudo apt-get install -y binutils
-  fi
   rm -rf "$work"
 }
 
-if [ "$snapshot_rc" -eq 0 ]; then
+if [ "$use_apt" -eq 1 ]; then
   set +e
   simulate_log="$(simulate_install)"
   simulate_rc=$?
   set -e
   printf '%s\n' "$simulate_log"
   if [ "$simulate_rc" -eq 0 ]; then
-    install_from_apt
-    verify_arm64_libs
-    exit 0
-  fi
-  if [ "$simulate_rc" -ne 2 ]; then
+    if install_from_apt && verify_arm64_libs; then
+      exit 0
+    fi
+    echo "apt install did not provide the arm64 libraries; unpacking from ${base_url}" >&2
+    sudo rm -f /etc/apt/sources.list.d/arm64-cross.sources
+  elif [ "$simulate_rc" -eq 2 ]; then
+    echo "arm64 solver still wants a host downgrade; unpacking arm64 debs" >&2
+  else
     echo "error: arm64 cross library install failed" >&2
     exit 1
   fi
-  echo "snapshot solver still wants a host downgrade; unpacking arm64 debs" >&2
-else
-  echo "newest arm64 snapshot is older than the host; unpacking arm64 debs" >&2
 fi
 
 unpack_arm64_debs
