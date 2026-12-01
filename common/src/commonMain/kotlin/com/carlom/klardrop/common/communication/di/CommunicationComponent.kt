@@ -155,7 +155,7 @@ internal class CommunicationModule(
     )
   }
 
-  private val client by lazy {
+  private val client: ClientImpl by lazy {
     ClientImpl(
       connectionsPool,
       coroutines,
@@ -175,7 +175,7 @@ internal class CommunicationModule(
   }
 
   /** LAN discovery over Bluetooth: probes the LAN addresses a peer sends in its BLE handshake. */
-  private val lanOverBleDiscovery by lazy {
+  private val lanOverBleDiscovery: LanOverBleDiscovery by lazy {
     LanOverBleDiscovery(
       coroutines = coroutines,
       visibleDevices = visibleDevices,
