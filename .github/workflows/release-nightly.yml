@@ -1046,11 +1046,20 @@ jobs:
       # which an ordinary x64 build is not. x64 runs that suite. A skipped
       # link used to exit 0 and fail only later, at tarball staging, so the
       # next step checks the kexe exists and is aarch64.
+      #
+      # This job's dependency cache is whatever the last successful engine
+      # build stored. A plugin bump that never got fetched (the previous
+      # nightly died before Gradle) has to be downloaded here, and Gradle
+      # reports a failed fetch as "plugin was not found" with no HTTP cause.
+      # Retry once with a repository refresh.
       - name: Cross-compile linuxArm64 engine
-        run: >-
-          ./gradlew
-          :cli:linkReleaseExecutableLinuxArm64
-          $GRADLE_VERSION_ARGS
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! ./gradlew :cli:linkReleaseExecutableLinuxArm64 $GRADLE_VERSION_ARGS; then
+            echo "cross-compile failed; refreshing dependencies and retrying" >&2
+            ./gradlew :cli:linkReleaseExecutableLinuxArm64 $GRADLE_VERSION_ARGS --refresh-dependencies
+          fi
 
       - name: Require an aarch64 engine binary
         run: |
