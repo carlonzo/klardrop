@@ -582,5 +582,9 @@ if [ "$use_apt" -eq 1 ]; then
   fi
 fi
 
+# The snapshot source exists only so apt can install. The unpack path runs
+# when that install would downgrade host packages (libssl, gcc, ...). Leaving
+# the source enabled lets a later apt operation apply the downgrade anyway.
+sudo rm -f /etc/apt/sources.list.d/arm64-cross.sources
 unpack_arm64_debs
 verify_arm64_libs
