@@ -37,6 +37,15 @@
 	<array>
 		<string>armv7</string>
 	</array>
+	<!--
+		False so iPad Split View / Stage Manager and iPhone Duo can resize this
+		window. The outer display (including a folded Duo in a tent) uses the
+		iPhone orientations below, which include landscape. The inner display
+		does not honor this mask; it resizes in place and the layout follows
+		the horizontal size class.
+	-->
+	<key>UIRequiresFullScreen</key>
+	<false/>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
