@@ -43,7 +43,7 @@ final class LayoutScreenshotTests: XCTestCase {
         )
         XCTAssertTrue(labeled("Connected to Studio Mac", in: app).waitForExistence(timeout: 10))
         settle()
-        attach("03-iphone-landscape-regular-chat")
+        attach("03-iphone-landscape-regular-chat", uprightFromLandscape: true)
     }
 
     func testIPadFullScreen() throws {
@@ -90,28 +90,29 @@ final class LayoutScreenshotTests: XCTestCase {
         wait(for: [exp], timeout: 3)
     }
 
-    private func attach(_ name: String) {
+    private func attach(_ name: String, uprightFromLandscape: Bool = false) {
         let shot = XCUIScreen.main.screenshot().image
-        let upright = uprightLandscape(shot)
-        let attachment = XCTAttachment(image: upright)
+        let image = uprightFromLandscape ? rotatedCounterClockwise(shot) : shot
+        let attachment = XCTAttachment(image: image)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
 
-    /// XCUIScreen keeps a portrait pixel buffer when the phone is landscape, so
-    /// the split view is stored on its side. Turn it so the sidebar is on the left.
-    private func uprightLandscape(_ image: UIImage) -> UIImage {
-        let landscape = XCUIDevice.shared.orientation == .landscapeLeft
-            || XCUIDevice.shared.orientation == .landscapeRight
-        guard landscape, image.size.height > image.size.width else { return image }
+    /// XCUIScreen keeps a portrait pixel buffer after landscapeLeft, so the
+    /// split view is stored on its side. Device.orientation does not stay
+    /// .landscapeLeft, so the caller says when a turn is required.
+    private func rotatedCounterClockwise(_ image: UIImage) -> UIImage {
+        let pixelsWide = CGFloat(image.cgImage?.width ?? 0)
+        let pixelsHigh = CGFloat(image.cgImage?.height ?? 0)
+        let portrait = pixelsHigh > pixelsWide || image.size.height > image.size.width
+        guard portrait else { return image }
         let newSize = CGSize(width: image.size.height, height: image.size.width)
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { ctx in
-            // Counter-clockwise, matching a landscapeLeft capture.
             ctx.cgContext.translateBy(x: 0, y: image.size.width)
             ctx.cgContext.rotate(by: -.pi / 2)
             image.draw(in: CGRect(origin: .zero, size: image.size))

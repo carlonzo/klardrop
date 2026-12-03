@@ -556,6 +556,8 @@ jobs:
             local result="/tmp/klardrop-${tag}.xcresult"
             local status=0
             rm -rf "${result}"
+            xcrun simctl boot "${id}" || true
+            xcrun simctl bootstatus "${id}" -b
             set +e
             xcodebuild test-without-building \
               -xctestrun "${XCTESTRUN}" \
