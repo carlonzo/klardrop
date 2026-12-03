@@ -598,6 +598,15 @@ jobs:
                           shutil.copy(src, root / base)
                           print(f"named {base}")
           PY
+          # XCUIScreen keeps a portrait buffer for landscapeLeft. If the test
+          # rotation did not land, turn the file so the sidebar is on the left.
+          landscape="ios-screenshots/03-iphone-landscape-regular-chat.png"
+          if [[ -f "${landscape}" ]]; then
+            read -r lw lh < <(python3 -c 'import struct,sys; d=open(sys.argv[1],"rb").read(); w,h=struct.unpack(">II", d[16:24]); print(w,h)' "${landscape}")
+            if [[ "${lh}" -gt "${lw}" ]]; then
+              sips -r 270 "${landscape}" >/dev/null
+            fi
+          fi
           find ios-screenshots -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' \) | grep -q . || shot_status=1
           exit "${shot_status}"
 
