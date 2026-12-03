@@ -1047,19 +1047,14 @@ jobs:
       # link used to exit 0 and fail only later, at tarball staging, so the
       # next step checks the kexe exists and is aarch64.
       #
-      # This job's dependency cache is whatever the last successful engine
-      # build stored. A plugin bump that never got fetched (the previous
-      # nightly died before Gradle) has to be downloaded here, and Gradle
-      # reports a failed fetch as "plugin was not found" with no HTTP cause.
-      # Retry once with a repository refresh.
+      # Maven Central 429s and "plugin was not found" (Gradle hides the HTTP
+      # status of a failed plugin download) are retried in
+      # packaging/linux/link-arm64-engine.sh: 60s, 120s, then 240s. A rate
+      # limit is retried without --refresh-dependencies, which would fetch
+      # every artifact again and keep the limit going.
       - name: Cross-compile linuxArm64 engine
         shell: bash
-        run: |
-          set -euo pipefail
-          if ! ./gradlew :cli:linkReleaseExecutableLinuxArm64 $GRADLE_VERSION_ARGS; then
-            echo "cross-compile failed; refreshing dependencies and retrying" >&2
-            ./gradlew :cli:linkReleaseExecutableLinuxArm64 $GRADLE_VERSION_ARGS --refresh-dependencies
-          fi
+        run: bash packaging/linux/link-arm64-engine.sh
 
       - name: Require an aarch64 engine binary
         run: |

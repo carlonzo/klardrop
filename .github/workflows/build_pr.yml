@@ -38,6 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/path_filters.py --self-test
+          bash packaging/linux/link-arm64-engine.sh --self-test
           gh api --paginate \
             "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" \
             --jq '.[] | .filename' > /tmp/changed-paths.txt
