@@ -111,6 +111,7 @@ struct DeviceRowView<Trailing: View>: View {
             .clipShape(KdShape.lg)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("device-row-\(name)")
     }
 }
 
