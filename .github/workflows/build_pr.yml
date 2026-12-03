@@ -185,18 +185,27 @@ jobs:
     name: Test (macOS / iOS)
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    # macos-26 ships Xcode 26 (matches local dev + Kotlin/Native's bundled SDK). The default
-    # macos-latest image's Xcode 16.4 (SDK 15.5) is too old: Kotlin/Native's AppKit/CoreFoundation
-    # platform klibs reference newer-SDK symbols, so the Xcode link of the macOS/iOS apps fails
-    # with "Undefined symbols for architecture arm64". select-xcode pins the newest stable Xcode.
-    runs-on: macos-26
+    # xcode-27 is the GitHub-hosted Apple Silicon image that ships Xcode 27
+    # (macOS 27; there is no macos-27 label). Installed copies, from
+    # actions/runner-images images/macos/xcode-27-arm64-Readme.md:
+    #   27.2  /Applications/Xcode_27.2.app  build 27B52    iOS 27.2 SDK
+    #   27.1  /Applications/Xcode_27.1.app  build 27A9275  image default, iOS 27.1 SDK
+    #   27.0  /Applications/Xcode_27.app    build 27A266a  iOS 27.0 SDK
+    # Pin 27.0.0, not the image default and not latest-stable. Kotlin 2.5.0's
+    # tested maximum is Xcode 27.0 (XcodeVersion.maxTested); a newer 27.x makes
+    # the Kotlin Gradle plugin emit XcodeVersionTooHighWarning, and the
+    # Kotlin/Native platform libs are built against the iOS 27.0 SDK. That SDK
+    # is what clears App Store Connect ITMS-90725. setup-xcode runs xcode-select
+    # so the job does not keep the image default (27.1). Quoted so YAML does
+    # not strip the trailing ".0" and semver-match a different 27.x.
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
 
-      - name: Select latest stable Xcode
+      - name: Select Xcode 27.0
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.0.0'
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -340,7 +349,7 @@ jobs:
       # multiple attempts", while this job held the only macos-26 runner.
       # The workflow concurrency group did not do it (this job kept running)
       # and neither did a timeout (no step had started; the step timeout is
-      # 45 minutes). One macos-26 job per PR avoids the queue. JDK 25 is still
+      # 45 minutes). One Apple runner job per PR avoids the queue. JDK 25 is still
       # the selected JDK here; the Apple app build below switches to 21.
       # iosApp-only PRs skip this step (desktop_jvm is false) without asking
       # for another runner.
@@ -434,8 +443,8 @@ jobs:
 
   # Apple Silicon Rust client. Linux cargo test/clippy/fmt/release now live in
   # the Linux job, next to the fixtures that link the release binary.
-  # macos-14 on purpose: this job needs no Xcode, no Apple SDK and no
-  # Kotlin/Native, only cargo. macos-26 is for the job above.
+  # No Xcode and no Kotlin/Native, only cargo. Stays on macos-26 so it does
+  # not take an xcode-27 runner from the Apple job above.
   rust-macos:
     name: Rust client (macos-14)
     needs: changes
@@ -478,7 +487,7 @@ jobs:
   #
   # `if: always()` is required. `if: !cancelled()` does not run when a needed
   # job was cancelled, and a skipped CI check counts as a success for branch
-  # protection and for Renovate. That is how a macos-26 job GitHub cancelled
+  # protection and for Renovate. That is how an Apple runner job GitHub cancelled
   # before assigning a runner would have left CI green.
   ci:
     name: CI
