@@ -154,15 +154,19 @@ final class KlardropLayoutPolicyTests: XCTestCase {
         XCTAssertEqual(info["UIRequiresFullScreen"] as? Bool, false)
     }
 
-    /// Hosted unit tests load Klardrop.app and place this bundle in its PlugIns.
+    /// The on-disk Info.plist, not `Bundle.infoDictionary`. On an iPhone the
+    /// runtime dictionary drops `~ipad` keys, which would hide the iPad mask.
     private func hostAppInfoDictionary() -> [String: Any]? {
-        if let info = Bundle(identifier: "com.carlom.Klardrop")?.infoDictionary {
-            return info
+        var candidates: [URL] = []
+        if let app = Bundle(identifier: "com.carlom.Klardrop") {
+            candidates.append(app.bundleURL.appendingPathComponent("Info.plist"))
         }
         var url = Bundle(for: KlardropLayoutPolicyTests.self).bundleURL
         for _ in 0..<4 {
             url.deleteLastPathComponent()
-            let plist = url.appendingPathComponent("Info.plist")
+            candidates.append(url.appendingPathComponent("Info.plist"))
+        }
+        for plist in candidates {
             guard
                 let data = try? Data(contentsOf: plist),
                 let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
