@@ -68,7 +68,7 @@ final class LayoutScreenshotTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = [ScreenshotFixtureArgument]
         app.launch()
-        dismissSystemPrompts()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
         return app
     }
 
@@ -91,17 +91,30 @@ final class LayoutScreenshotTests: XCTestCase {
     }
 
     private func attach(_ name: String) {
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let shot = XCUIScreen.main.screenshot().image
+        let upright = uprightLandscape(shot)
+        let attachment = XCTAttachment(image: upright)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
     }
 
-    private func dismissSystemPrompts() {
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let allow = springboard.buttons["Allow"]
-        if allow.waitForExistence(timeout: 3) {
-            allow.tap()
+    /// XCUIScreen keeps a portrait pixel buffer when the phone is landscape, so
+    /// the split view is stored on its side. Turn it so the sidebar is on the left.
+    private func uprightLandscape(_ image: UIImage) -> UIImage {
+        let landscape = XCUIDevice.shared.orientation == .landscapeLeft
+            || XCUIDevice.shared.orientation == .landscapeRight
+        guard landscape, image.size.height > image.size.width else { return image }
+        let newSize = CGSize(width: image.size.height, height: image.size.width)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
+        return renderer.image { ctx in
+            // Counter-clockwise, matching a landscapeLeft capture.
+            ctx.cgContext.translateBy(x: 0, y: image.size.width)
+            ctx.cgContext.rotate(by: -.pi / 2)
+            image.draw(in: CGRect(origin: .zero, size: image.size))
         }
     }
 }
