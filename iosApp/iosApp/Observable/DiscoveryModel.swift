@@ -50,10 +50,35 @@ final class DiscoveryAppModel {
 
     // MARK: - Navigation state
 
-    /// Compact (iPhone) push stack.
-    var path: [ChatRoute] = []
-    /// Regular (iPad) sidebar selection.
-    var selectedChat: ChatRoute?
+    /// Phone stack and iPad selection, updated together on a size-class change.
+    /// See KlardropLayoutPolicy.
+    var chatNavigation = KlardropChatNavigation()
+
+    /// Compact (iPhone / folded Duo / narrow iPad) push stack.
+    var path: [ChatRoute] {
+        get { chatNavigation.path }
+        set {
+            var navigation = chatNavigation
+            navigation.path = newValue
+            chatNavigation = navigation
+        }
+    }
+
+    /// Regular (iPad / unfolded Duo) sidebar selection.
+    var selectedChat: ChatRoute? {
+        get { chatNavigation.selectedChat }
+        set {
+            var navigation = chatNavigation
+            navigation.selectedChat = newValue
+            chatNavigation = navigation
+        }
+    }
+
+    /// Chat models keyed by device. Not observed: creating one during a view
+    /// update must not schedule another render. A fold swaps the container but
+    /// reuses the model, so the draft and the Kotlin view-model stay alive.
+    @ObservationIgnored
+    private var chatSessions: [String: ChatModel] = [:]
 
     // MARK: - Tasks
 
@@ -134,13 +159,65 @@ final class DiscoveryAppModel {
     // MARK: - Navigation helpers
 
     func navigateToChat(_ route: ChatRoute) {
-        path.append(route)
+        var navigation = chatNavigation
+        navigation.path.append(route)
+        navigation.selectedChat = route
+        chatNavigation = navigation
+        setActiveChatDeviceId(route.deviceId)
+    }
+
+    /// Sidebar and Mac menu selection. One chat is showing, so the phone stack
+    /// matches it and a later fold opens that chat instead of an older push.
+    func selectChat(_ route: ChatRoute) {
+        var navigation = chatNavigation
+        navigation.path = [route]
+        navigation.selectedChat = route
+        chatNavigation = navigation
         setActiveChatDeviceId(route.deviceId)
     }
 
     func popChat() {
-        if !path.isEmpty { path.removeLast() }
-        setActiveChatDeviceId(nil)
+        var navigation = chatNavigation
+        if !navigation.path.isEmpty { navigation.path.removeLast() }
+        navigation.selectedChat = navigation.path.last
+        chatNavigation = navigation
+        setActiveChatDeviceId(navigation.selectedChat?.deviceId)
+    }
+
+    /// Copy the chat that was on screen into the layout that is about to appear.
+    func applyWindowLayout(from source: KlardropWindowLayout, to destination: KlardropWindowLayout) {
+        let reconciled = KlardropLayoutPolicy.reconcile(chatNavigation, from: source, to: destination)
+        if reconciled != chatNavigation {
+            chatNavigation = reconciled
+        }
+        syncChatSession(to: reconciled, layout: destination)
+    }
+
+    func syncChatSession(to navigation: KlardropChatNavigation, layout: KlardropWindowLayout) {
+        setActiveChatDeviceId(KlardropLayoutPolicy.activeDeviceId(navigation, layout: layout))
+        releaseChatSessions(keeping: KlardropLayoutPolicy.retainedChatDeviceIds(navigation))
+    }
+
+    func chatSession(deviceId: String) -> ChatModel {
+        if let existing = chatSessions[deviceId] {
+            return existing
+        }
+        let created = ChatModel(deviceId: deviceId, bootstrap: bootstrap)
+        chatSessions[deviceId] = created
+        return created
+    }
+
+    func releaseChatSession(deviceId: String) {
+        chatSessions.removeValue(forKey: deviceId)?.stop()
+    }
+
+    func releaseChatSessions(keeping deviceIds: Set<String>) {
+        // Copy first: releasing removes entries, and mutating a dictionary while
+        // iterating its keys traps.
+        let stale = chatSessions.keys.filter { !deviceIds.contains($0) }
+        for id in stale {
+            releaseChatSession(deviceId: id)
+        }
     }
 
     // MARK: - Pass-through intents (synchronous controller calls on main)
