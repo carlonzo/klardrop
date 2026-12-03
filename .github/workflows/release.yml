@@ -555,9 +555,11 @@ jobs:
   # builds an UNSIGNED .app/.dmg and uploads it as a CI artifact, but it does NOT
   # write macos-verified.txt and is therefore NOT published to the GitHub Release
   # as a verified download channel, and NOT consumed by the Homebrew cask.
+  # xcode-27 + Xcode 27.0.0 matches build_pr.yml (iOS 27.0 SDK, Kotlin 2.5.0's
+  # tested Xcode). macos-latest does not ship Xcode 27.
   build-macos-native:
     needs: version
-    runs-on: macos-latest
+    runs-on: xcode-27
     env:
       GRADLE_VERSION_ARGS: >-
         -Pklardrop.version=${{ needs.version.outputs.version }}
@@ -583,6 +585,14 @@ jobs:
       ORG_GRADLE_PROJECT_klardropSentryDsn: ${{ secrets.SENTRY_DSN }}
     steps:
       - uses: actions/checkout@v7
+
+      # Same pin as build_pr.yml: Xcode 27.0.0 (build 27A266a, /Applications/Xcode_27.app,
+      # iOS 27.0 / macOS 27.0 SDK). Not the xcode-27 image default (27.1). Quoted so
+      # YAML does not strip the trailing ".0".
+      - name: Select Xcode 27.0
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.0.0'
 
       # JDK 21 is REQUIRED — the "Embed Kotlin presentation.framework" Run Script phase
       # (invoked by xcodebuild) runs Gradle, which is pinned to JDK 21.

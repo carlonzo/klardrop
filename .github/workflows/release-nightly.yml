@@ -302,11 +302,11 @@ jobs:
           status: completed
 
   # iOS/iPad archive → TestFlight (same automatic-signing flow the production iOS
-  # path would use). macos-26 + latest-stable Xcode matches build_pr.yml's toolchain.
+  # path would use). xcode-27 + Xcode 27.0.0 matches build_pr.yml's toolchain.
   ios:
     needs: gate
     if: needs.gate.outputs.proceed == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     env:
       # `version` is the nightly semver (1.0.1-nightly.N) so KlardropVersion.VERSION -- and
       # therefore the Sentry release these crashes report against -- matches the android and
@@ -351,11 +351,13 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Select latest stable Xcode
+      # Same pin as build_pr.yml: Xcode 27.0.0 (build 27A266a, /Applications/Xcode_27.app,
+      # iOS 27.0 SDK). Not the xcode-27 image default (27.1). Quoted so YAML keeps the ".0".
+      - name: Select Xcode 27.0
         if: steps.signing.outputs.enabled == 'true'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.0.0'
 
       # JDK 21 is REQUIRED — the "Embed Kotlin presentation.framework" Run Script phase (run by
       # xcodebuild during archive) runs Gradle, which is pinned to JDK 21.
@@ -636,12 +638,15 @@ jobs:
   # (MAC_INSTALLER_P12_BASE64 / MAC_INSTALLER_P12_PASSWORD). Without it the job skips.
   #
   # Not in `publish`'s needs: a Mac App Store failure must not hold back the DMG, Play and
-  # the GitHub prerelease. Runs on macos-26 + latest Xcode because App Store Connect rejects
-  # uploads built with an old SDK (Developer ID builds don't have that check).
+  # the GitHub prerelease. Runs on xcode-27 + Xcode 27.0.0, same as the iOS job, because
+  # App Store Connect rejects uploads built with an old SDK (ITMS-90725 requires the
+  # iOS 27 SDK; this Mac App Store archive uses that same Xcode). Developer ID builds
+  # don't have that check.
+
   macos-appstore:
     needs: gate
     if: needs.gate.outputs.proceed == 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     env:
       # Same version wiring as the `ios` job — see the comments there.
       GRADLE_VERSION_ARGS: >-
@@ -664,11 +669,12 @@ jobs:
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Select latest stable Xcode
+      # Same pin as build_pr.yml: Xcode 27.0.0, not the image default 27.1.
+      - name: Select Xcode 27.0
         if: steps.signing.outputs.enabled == 'true'
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: '27.0.0'
       # JDK 21 for the Run Script phase that builds the Kotlin framework during archive.
       - uses: actions/setup-java@v6
         if: steps.signing.outputs.enabled == 'true'
@@ -1129,10 +1135,12 @@ jobs:
 
   # Native macOS DMG. Signed + notarized when the Apple secrets are present (same
   # flow as the production build), otherwise an unsigned DMG for testers.
+  # xcode-27 + Xcode 27.0.0 matches build_pr.yml. Developer ID uploads are not
+  # rejected for SDK age, but this archive is the same KlardropMac scheme.
   macos:
     needs: gate
     if: needs.gate.outputs.proceed == 'true'
-    runs-on: macos-latest
+    runs-on: xcode-27
     env:
       # `version` is the nightly semver (1.0.1-nightly.N) so KlardropVersion.VERSION -- and
       # therefore the Sentry release these crashes report against -- matches the android and
@@ -1164,6 +1172,12 @@ jobs:
       ORG_GRADLE_PROJECT_klardropSentryDsn: ${{ secrets.SENTRY_DSN }}
     steps:
       - uses: actions/checkout@v7
+
+      # Same pin as build_pr.yml: Xcode 27.0.0 (build 27A266a), not the image default 27.1.
+      - name: Select Xcode 27.0
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.0.0'
 
       - uses: actions/setup-java@v6
         with:
