@@ -76,6 +76,10 @@ subprojects {
   // causing "invalid redeclaration" Swift compile errors.
   // Removal condition: can be removed when Kotlin fixes this bug in swift-export;
   // check by deleting this post-processing step and building the app.
+  //
+  // Kotlin 2.5 moved `outputPath` off the Gradle-generated parameters type. It is an
+  // extension (`outputDirectory.dir("files")`), so `getOutputPath()` is absent and calling
+  // it fails task creation (`iosSimulatorArm64SwiftExport` during the Xcode embed script).
   val swiftExportTaskClass = try {
     @Suppress("UNCHECKED_CAST")
     Class.forName("org.jetbrains.kotlin.gradle.plugin.mpp.apple.swiftexport.tasks.SwiftExportTask") as Class<Task>
@@ -84,11 +88,8 @@ subprojects {
   }
   if (swiftExportTaskClass != null) {
     tasks.withType(swiftExportTaskClass).configureEach {
-      val getParams = javaClass.getMethod("getParameters")
-      val params = getParams.invoke(this)
-      val getOutputPath = params.javaClass.getMethod("getOutputPath")
-      @Suppress("UNCHECKED_CAST")
-      val outputDir = getOutputPath.invoke(params) as org.gradle.api.provider.Provider<org.gradle.api.file.Directory>
+      val params = javaClass.getMethod("getParameters").invoke(this)
+      val outputDir = swiftExportOutputDir(params)
       doLast {
         val dir = outputDir.orNull?.asFile ?: return@doLast
         if (!dir.exists()) return@doLast
@@ -107,6 +108,23 @@ subprojects {
       }
     }
   }
+}
+
+/**
+ * Directory of generated Swift sources for a Swift Export task.
+ *
+ * Kotlin 2.4 exposes this as `SwiftExportTaskParameters.outputPath`. Kotlin 2.5 removed that
+ * member; the generated files live at `outputDirectory/files`.
+ */
+@Suppress("UNCHECKED_CAST")
+fun swiftExportOutputDir(params: Any): org.gradle.api.provider.Provider<org.gradle.api.file.Directory> {
+  val paramsClass = params.javaClass
+  val getOutputPath = paramsClass.methods.find { it.name == "getOutputPath" && it.parameterCount == 0 }
+  if (getOutputPath != null) {
+    return getOutputPath.invoke(params) as org.gradle.api.provider.Provider<org.gradle.api.file.Directory>
+  }
+  val outputDirectory = paramsClass.getMethod("getOutputDirectory").invoke(params) as org.gradle.api.file.DirectoryProperty
+  return outputDirectory.dir("files")
 }
 
 /**
