@@ -23,7 +23,9 @@ final class LayoutScreenshotTests: XCTestCase {
         let app = launchFixture()
         XCUIDevice.shared.orientation = .portrait
 
-        let discovery = app.staticTexts["Your devices"]
+        // Xcode 27's element subscript matches identifiers, not labels, and the
+        // section title is drawn in small caps ("YOUR DEVICES").
+        let discovery = app.staticTexts["section-Your devices"]
         XCTAssertTrue(discovery.waitForExistence(timeout: 20), "compact discovery did not appear")
         settle()
         attach("01-iphone-portrait-discovery")
@@ -33,13 +35,13 @@ final class LayoutScreenshotTests: XCTestCase {
         attach("02-iphone-portrait-chat")
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        let sidebar = app.staticTexts["My devices"]
+        let sidebar = app.staticTexts["section-My devices"]
         let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? "unknown"
         XCTAssertTrue(
             sidebar.waitForExistence(timeout: 15),
             "landscape on \(device) stayed compact. A Pro Max or Plus is regular-width in landscape, which is the unfolded-Duo stand-in. Xcode 27.0 has no iPhone Duo simulator."
         )
-        XCTAssertTrue(app.staticTexts["Connected to Studio Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(labeled("Connected to Studio Mac", in: app).waitForExistence(timeout: 10))
         settle()
         attach("03-iphone-landscape-regular-chat")
     }
@@ -52,13 +54,12 @@ final class LayoutScreenshotTests: XCTestCase {
         let app = launchFixture()
         XCUIDevice.shared.orientation = .portrait
 
-        XCTAssertTrue(app.staticTexts["My devices"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Pick a device to start"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["section-My devices"].waitForExistence(timeout: 20))
+        XCTAssertTrue(labeled("Pick a device to start", in: app).waitForExistence(timeout: 10))
         settle()
         attach("04-ipad-fullscreen-discovery")
 
         openStudioMac(in: app)
-        XCTAssertTrue(app.staticTexts["Connected to Studio Mac"].waitForExistence(timeout: 10))
         settle()
         attach("05-ipad-fullscreen-chat")
     }
@@ -75,7 +76,12 @@ final class LayoutScreenshotTests: XCTestCase {
         let row = app.buttons["device-row-Studio Mac"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        XCTAssertTrue(app.staticTexts["Connected to Studio Mac"].waitForExistence(timeout: 10))
+        XCTAssertTrue(labeled("Connected to Studio Mac", in: app).waitForExistence(timeout: 10))
+    }
+
+    /// Subscript queries match accessibility identifiers. Visible copy is a label.
+    private func labeled(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
     }
 
     private func settle() {

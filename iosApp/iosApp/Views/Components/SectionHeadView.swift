@@ -17,6 +17,7 @@ struct SectionHeadView<Trailing: View>: View {
         HStack(spacing: KdSpacing.s2) {
             Text(label.uppercased())
                 .kdStyle(.overline, color: kd.text3)
+                .accessibilityIdentifier("section-\(label)")
 
             if let c = count {
                 Text(String(format: "%02d", c))
