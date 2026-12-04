@@ -83,11 +83,6 @@ final class DiscoveryAppModel {
     // MARK: - Tasks
 
     private var stateTasks: [Task<Void, Never>] = []
-    /// Set only for a debug launch with -KlardropScreenshotFixture. While set,
-    /// live discovery must not replace the demo device list.
-    #if DEBUG
-    private var screenshotFixtureActive = false
-    #endif
 
     // MARK: - Init
 
@@ -112,22 +107,11 @@ final class DiscoveryAppModel {
     func start() {
         guard stateTasks.isEmpty else { return }
 
-        #if DEBUG && os(iOS)
-        if ScreenshotFixture.isEnabled {
-            screenshotFixtureActive = true
-            state = ScreenshotFixture.makeScreenState()
-            permissionsState = ScreenshotFixture.makePermissions()
-        }
-        #endif
-
         stateTasks = [
             Task { [weak self] in
                 guard let self else { return }
                 do {
                     for try await next in self.controller.screenStateFlow.asAsyncSequence() {
-                        #if DEBUG
-                        if self.screenshotFixtureActive { continue }
-                        #endif
                         self.state = next
                     }
                 } catch {}
@@ -136,9 +120,6 @@ final class DiscoveryAppModel {
                 guard let self else { return }
                 do {
                     for try await next in self.controller.permissionsState.asAsyncSequence() {
-                        #if DEBUG
-                        if self.screenshotFixtureActive { continue }
-                        #endif
                         self.permissionsState = next
                     }
                 } catch {}

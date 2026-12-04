@@ -17,7 +17,6 @@
 		0E638F6AF8C7F62B12CF8C98 /* FileCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DEE486D88CA987250E3748F /* FileCardView.swift */; };
 		0EDD3237A4CB6E60005B9919 /* DateChipView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3329AA02CA5C53FD205CD6F /* DateChipView.swift */; };
 		0EF8F9E454325CA6AA2A0B78 /* DiscoveryModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90204E2C20EA390FEFAC5EE3 /* DiscoveryModel.swift */; };
-		E193B01A4C0B9E27D001B003 /* ScreenshotFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = E193B01A4C0B9E27D001B001 /* ScreenshotFixture.swift */; };
 		0FAC658C2DB3BBD6E87645EF /* UpdateBannerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1313E8598603FA619FB910F /* UpdateBannerView.swift */; };
 		0FB5C3372B4184DA5FA7C424 /* FileCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DEE486D88CA987250E3748F /* FileCardView.swift */; };
 		13A789129AC62378BFA92D51 /* DeviceChatScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7619154102E69A08B9FA4A20 /* DeviceChatScreen.swift */; };
@@ -104,11 +103,9 @@
 		D7314AAB3EFD20A821391CEA /* KdType.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE0593C8B81ABFB4DBC5CE4F /* KdType.swift */; };
 		DDFCE403CC505E5D64D40F09 /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCA7B5EFE4AA6CCD61BC35B7 /* iOSApp.swift */; };
 		F1A0000000000000000000A1 /* SwiftExportBridgeProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0000000000000000000B1 /* SwiftExportBridgeProbe.swift */; };
-		E193B01A4C0B9E27D001B002 /* ScreenshotFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = E193B01A4C0B9E27D001B001 /* ScreenshotFixture.swift */; };
 		F1A0000000000000000000A2 /* SwiftExportBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0000000000000000000B2 /* SwiftExportBridgeTests.swift */; };
 		E193A01A4C0B9E27D001A005 /* KlardropLayoutPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E193A01A4C0B9E27D001A004 /* KlardropLayoutPolicyTests.swift */; };
 		F1A0000000000000000000A3 /* LaunchSmokeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1A0000000000000000000B3 /* LaunchSmokeTests.swift */; };
-		E193B01A4C0B9E27D001B005 /* LayoutScreenshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E193B01A4C0B9E27D001B004 /* LayoutScreenshotTests.swift */; };
 		DF0C151B8A80CF8C41AA9880 /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F0E5908AF635BAECCE52473 /* SidebarView.swift */; };
 		E0313E6D241A1D2D5CAC64E8 /* PairingApprovalSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11146602E1139C67C03F1B8F /* PairingApprovalSheet.swift */; };
 		E0EE131EF91B81E3E466BE3D /* SidebarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F0E5908AF635BAECCE52473 /* SidebarView.swift */; };
@@ -260,8 +257,6 @@
 		FCA74CDA387605E6B2A63703 /* NavRoutes.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = NavRoutes.swift; sourceTree = "<group>"; };
 		FCA7B5EFE4AA6CCD61BC35B7 /* iOSApp.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = iOSApp.swift; sourceTree = "<group>"; };
 		F1A0000000000000000000B1 /* SwiftExportBridgeProbe.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwiftExportBridgeProbe.swift; sourceTree = "<group>"; };
-		E193B01A4C0B9E27D001B001 /* ScreenshotFixture.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ScreenshotFixture.swift; sourceTree = "<group>"; };
-		E193B01A4C0B9E27D001B004 /* LayoutScreenshotTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LayoutScreenshotTests.swift; sourceTree = "<group>"; };
 		F1A0000000000000000000B2 /* SwiftExportBridgeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SwiftExportBridgeTests.swift; sourceTree = "<group>"; };
 		F1A0000000000000000000B3 /* LaunchSmokeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LaunchSmokeTests.swift; sourceTree = "<group>"; };
 		F1A0000000000000000000B4 /* iosAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = iosAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -380,7 +375,6 @@
 			isa = PBXGroup;
 			children = (
 				F1A0000000000000000000B3 /* LaunchSmokeTests.swift */,
-				E193B01A4C0B9E27D001B004 /* LayoutScreenshotTests.swift */,
 			);
 			path = iosAppUITests;
 			sourceTree = "<group>";
@@ -392,7 +386,6 @@
 				A1B2C3D4E5F6010203040501 /* KotlinTypes.swift */,
 				FCA7B5EFE4AA6CCD61BC35B7 /* iOSApp.swift */,
 				F1A0000000000000000000B1 /* SwiftExportBridgeProbe.swift */,
-				E193B01A4C0B9E27D001B001 /* ScreenshotFixture.swift */,
 				8320B3CCB3CAA291C7EBDB0F /* MacApp.swift */,
 			);
 			path = App;
@@ -814,7 +807,6 @@
 				A1B2C3D4E5F6010203040502 /* KotlinTypes.swift in Sources */,
 				DDFCE403CC505E5D64D40F09 /* iOSApp.swift in Sources */,
 				F1A0000000000000000000A1 /* SwiftExportBridgeProbe.swift in Sources */,
-				E193B01A4C0B9E27D001B002 /* ScreenshotFixture.swift in Sources */,
 				BB3898649DCACF2E256E5C32 /* Color+Hex.swift in Sources */,
 				C5D4DC65F6E3B14AE90B7A09 /* KdColors.swift in Sources */,
 				FF1768002FCE0F7B45CE10E7 /* KdMotion.swift in Sources */,
@@ -880,7 +872,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				F1A0000000000000000000A3 /* LaunchSmokeTests.swift in Sources */,
-				E193B01A4C0B9E27D001B005 /* LayoutScreenshotTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -902,7 +893,6 @@
 				838E3968CF374A72DF942BAB /* NavRoutes.swift in Sources */,
 				A3693F3DB4128766295595D0 /* ChatModel.swift in Sources */,
 				0EF8F9E454325CA6AA2A0B78 /* DiscoveryModel.swift in Sources */,
-				E193B01A4C0B9E27D001B003 /* ScreenshotFixture.swift in Sources */,
 				D2CF4853B387C1094985A58A /* ChatHeaderView.swift in Sources */,
 				CD7E681412A9DD51C02755DD /* ChatTimeFormat.swift in Sources */,
 				859698F08FA202224C3746AE /* DeviceChatScreen.swift in Sources */,
