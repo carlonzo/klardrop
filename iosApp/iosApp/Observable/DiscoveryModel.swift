@@ -112,7 +112,7 @@ final class DiscoveryAppModel {
     func start() {
         guard stateTasks.isEmpty else { return }
 
-        #if DEBUG
+        #if DEBUG && os(iOS)
         if ScreenshotFixture.isEnabled {
             screenshotFixtureActive = true
             state = ScreenshotFixture.makeScreenState()
