@@ -12,7 +12,12 @@ kotlin {
 
   android {
     namespace = "com.klardrop.common.ui"
-    compileSdk = 37
+    // Compose 1.13 AARs require compileSdk 37.1; `= 37` is 37.0.
+    compileSdk {
+      version = release(37) {
+        minorApiLevel = 1
+      }
+    }
     minSdk = 23
   }
   jvm("desktopJvm") {

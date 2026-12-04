@@ -13,7 +13,13 @@ kotlin {
 
   android {
     namespace = "com.klardrop.common"
-    compileSdk = 37
+    // Keep library modules on the same platform as :android / :compose-ui.
+    // Compose 1.13 requires 37.1; `= 37` is 37.0.
+    compileSdk {
+      version = release(37) {
+        minorApiLevel = 1
+      }
+    }
     minSdk = 23
     withHostTestBuilder { }.configure {
       isReturnDefaultValues = true

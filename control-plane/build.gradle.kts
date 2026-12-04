@@ -13,7 +13,13 @@ plugins {
 kotlin {
   android {
     namespace = "com.carlom.klardrop.control"
-    compileSdk = 37
+    // Keep library modules on the same platform as :android / :compose-ui.
+    // Compose 1.13 requires 37.1; `= 37` is 37.0.
+    compileSdk {
+      version = release(37) {
+        minorApiLevel = 1
+      }
+    }
     minSdk = 24
   }
   jvm("desktopJvm") {
