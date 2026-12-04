@@ -1,5 +1,5 @@
 import Foundation
-#if DEBUG
+#if DEBUG && os(iOS)
 import presentation
 #endif
 
@@ -12,7 +12,7 @@ import presentation
 // peer, send anything, or change discovery for a normal launch.
 // ---------------------------------------------------------------------------
 
-#if DEBUG
+#if DEBUG && os(iOS)
 enum ScreenshotFixture {
     static let argument = "-KlardropScreenshotFixture"
 
