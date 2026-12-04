@@ -485,6 +485,33 @@ jobs:
                       prev = best.get("ipad")
                       if prev is None or score > prev[0]:
                           best["ipad"] = (score, name, udid)
+          phone_udid = best.get("phone", (None, None, None))[2]
+          phone_runtime = None
+          for runtime, entries in devices.items():
+              for device in entries:
+                  if device.get("udid") == phone_udid:
+                      phone_runtime = runtime
+          same_runtime_ipad = None
+          for runtime, entries in devices.items():
+              if runtime != phone_runtime:
+                  continue
+              for device in entries:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPad"):
+                      continue
+                  if "mini" in name:
+                      kind = 0
+                  elif "Pro" in name:
+                      kind = 1
+                  else:
+                      kind = 3
+                  if same_runtime_ipad is None or kind > same_runtime_ipad[0]:
+                      same_runtime_ipad = (kind, name, device["udid"])
+          if same_runtime_ipad:
+              best["ipad"] = same_runtime_ipad
+              print(f"iPad on phone runtime {phone_runtime}: {same_runtime_ipad[1]}", file=sys.stderr)
           if "duo" not in best:
               print("No iPhone Duo / Fold simulator in this Xcode. Using Pro Max landscape and iPad full screen.", file=sys.stderr)
           else:
@@ -536,7 +563,33 @@ jobs:
                       score = (rank, kind)
                       prev = best.get("ipad")
                       if prev is None or score > prev[0]:
-                          best["ipad"] = (score, name, udid)
+                          best["ipad"] = (score, name, udid, runtime)
+          phone_udid = best.get("phone", (None, None, None))[2]
+          phone_runtime = None
+          for runtime, entries in devices.items():
+              for device in entries:
+                  if device.get("udid") == phone_udid:
+                      phone_runtime = runtime
+          same = None
+          for runtime, entries in devices.items():
+              if runtime != phone_runtime:
+                  continue
+              for device in entries:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPad"):
+                      continue
+                  if "mini" in name:
+                      kind = 0
+                  elif "Pro" in name:
+                      kind = 1
+                  else:
+                      kind = 3
+                  if same is None or kind > same[0]:
+                      same = (kind, name, device["udid"])
+          if same:
+              best["ipad"] = same
           if "phone" not in best or "ipad" not in best:
               sys.exit(1)
           print(f"export IPHONE_MAX_ID='{best['phone'][2]}'")
