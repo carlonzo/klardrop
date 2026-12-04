@@ -196,9 +196,8 @@ private struct MenuBarContent: View {
     private func open(_ device: DeviceUi) {
         activateApp()
         let route = ChatRoute(deviceId: device.deviceId, deviceName: device.deviceName)
-        model.selectedChat = route
+        model.selectChat(route)
         model.onDeviceTap(device)
-        model.setActiveChatDeviceId(device.deviceId)
     }
 }
 

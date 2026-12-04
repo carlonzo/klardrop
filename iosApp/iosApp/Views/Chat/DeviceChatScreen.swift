@@ -42,6 +42,11 @@ struct DeviceChatScreen: View {
     let isOwned: Bool
     var deviceKind: KdDeviceKind = .unknown
 
+    /// Called from `onDisappear`. Return false when this screen is leaving only
+    /// because the window changed size class, so the replacement layout keeps
+    /// the same ChatModel (draft, messages, Kotlin view-model).
+    var shouldDisposeSession: () -> Bool = { true }
+
     @Environment(\.kdColors) private var kd
     @Environment(\.dismiss) private var dismiss
 
@@ -235,7 +240,9 @@ struct DeviceChatScreen: View {
             model.start()
         }
         .onDisappear {
-            model.stop()
+            if shouldDisposeSession() {
+                model.stop()
+            }
         }
         // Error/notice toast (simple overlay)
         .onChange(of: model.uiState.error) { _, newError in
