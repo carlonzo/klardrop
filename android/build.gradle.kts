@@ -55,7 +55,13 @@ dependencies {
 }
 
 android {
-  compileSdk = 37
+  // Compose 1.13 (androidx.compose 1.13.0) AARs require compileSdk 37.1.
+  // `compileSdk = 37` is 37.0 and fails :android:checkDebugAarMetadata.
+  compileSdk {
+    version = release(37) {
+      minorApiLevel = 1
+    }
+  }
   defaultConfig {
     // Play Store package name — must match the registered listing exactly.
     // (namespace below stays com.carlom.klardrop.android: it's the source/R/BuildConfig
