@@ -27,6 +27,7 @@ final class LayoutScreenshotTests: XCTestCase {
         // section title is drawn in small caps ("YOUR DEVICES").
         let discovery = app.staticTexts["section-Your devices"]
         XCTAssertTrue(discovery.waitForExistence(timeout: 20), "compact discovery did not appear")
+        dismissNotifications(in: app)
         settle()
         attach("01-iphone-portrait-discovery")
 
@@ -55,6 +56,7 @@ final class LayoutScreenshotTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
 
         XCTAssertTrue(app.staticTexts["section-My devices"].waitForExistence(timeout: 20))
+        dismissNotifications(in: app)
         XCTAssertTrue(labeled("Pick a device to start", in: app).waitForExistence(timeout: 10))
         settle()
         attach("04-ipad-fullscreen-discovery")
@@ -62,6 +64,14 @@ final class LayoutScreenshotTests: XCTestCase {
         openStudioMac(in: app)
         settle()
         attach("05-ipad-fullscreen-chat")
+    }
+
+    /// The iPad shows a system notification prompt over the first screen.
+    private func dismissNotifications(in app: XCUIApplication) {
+        let deny = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Don'")).firstMatch
+        if deny.waitForExistence(timeout: 5) {
+            deny.tap()
+        }
     }
 
     private func launchFixture() -> XCUIApplication {
