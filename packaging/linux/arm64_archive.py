@@ -10,8 +10,11 @@ timestamp because resolute/main 503'd and gcc-16-base looked absent.
 
 This module retries those statuses, refuses to classify an incomplete index,
 and asks for an hour-aligned snapshot id. If no snapshot index can be read
-completely, it falls back to ports.ubuntu.com. The caller still unpacks
-instead of downgrading the host when every readable archive is older.
+completely, it falls back to ports.ubuntu.com. Deb downloads retry 5xx for
+longer than indexes. A snapshot deb that still fails is fetched from the
+same pool path on ports.ubuntu.com, then from Launchpad's primary archive
+by filename, and the rest of that unpack stays on the mirror that worked.
+The caller still unpacks instead of downgrading the host when apt would.
 """
 
 from __future__ import annotations
@@ -31,16 +34,34 @@ USER_AGENT = "klardrop-arm64-cross-deps"
 # 404 is included because snapshot backends intermittently 404 indexes that
 # exist; only a 404 that survives the retries means the pocket is unpublished.
 RETRY_STATUS = {404, 408, 429, 500, 502, 503, 504}
+# Statuses that mean the front end is unhealthy, not that the file is absent.
+# A 404 that survives the retries stays a miss and is not fetched elsewhere.
+SERVER_STATUS = {408, 429, 500, 502, 503, 504}
 RETRY_DELAYS = (2, 4, 8)
+# The Dec 10 nightly still got HTTP 503 for libssl-dev on the fourth try
+# (backoff 2s, 4s, 8s). Debs wait through five retries before leaving
+# snapshot.ubuntu.com. One file pays this; the rest follow the mirror that
+# answered.
+DEB_RETRY_DELAYS = (3, 6, 12, 24, 48)
+FALLBACK_RETRY_DELAYS = (2, 5, 10)
 TIMEOUT_SECONDS = 60
 PORTS_BASE = "https://ports.ubuntu.com/ubuntu-ports"
+# archive.ubuntu.com does not publish arm64. Launchpad's primary archive
+# stores both architectures under +files/<deb name>.
+LAUNCHPAD_FILES = "https://launchpad.net/ubuntu/+archive/primary/+files"
 # Hours before the current UTC hour. The id is stable for the whole hour and
 # is not a unique-to-the-second URL (those were the Nov 30 candidates).
 SNAPSHOT_LAGS_HOURS = (1, 6, 24, 72)
 
 
 class IndexIncomplete(Exception):
-    """A pocket failed after retries. The index must not be classified."""
+    """A pocket or deb failed after retries. An incomplete index is not classified."""
+
+    def __init__(self, message: str, *, code: int | None = None, server: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        # True when the failure is a 5xx/429/timeout rather than a settled 404.
+        self.server = server
 
 
 def snapshot_ids(now: datetime) -> list[str]:
@@ -110,7 +131,8 @@ def _fetch(
     if allow_missing and last_code == 404:
         print(f"note: {url} (404 after retries, not published)", file=sys.stderr)
         return None
-    raise IndexIncomplete(f"{url} ({last})")
+    server = last_code is None or last_code in SERVER_STATUS
+    raise IndexIncomplete(f"{url} ({last})", code=last_code, server=server)
 
 
 def fetch_packages(url: str, *, delays: tuple[float, ...] = RETRY_DELAYS) -> str | None:
@@ -291,6 +313,92 @@ def _depend_options(field: str) -> list[list[str]]:
     return groups
 
 
+def _is_ports(url: str) -> bool:
+    return url.startswith(PORTS_BASE) or "ports.ubuntu.com" in url
+
+
+def _is_launchpad(url: str) -> bool:
+    return (
+        url.startswith(LAUNCHPAD_FILES)
+        or "launchpad.net" in url
+        or "launchpadlibrarian.net" in url
+    )
+
+
+def _mirror_rank(url: str) -> int:
+    """0 snapshot, 1 ports, 2 Launchpad. Higher ranks are the fallbacks."""
+    if _is_ports(url):
+        return 1
+    if _is_launchpad(url):
+        return 2
+    return 0
+
+
+def _mirror_label(url: str) -> str:
+    if _is_ports(url):
+        return "ports.ubuntu.com"
+    if _is_launchpad(url):
+        return "launchpad.net"
+    return "snapshot.ubuntu.com"
+
+
+def deb_candidates(base: str, filename: str) -> list[str]:
+    """Snapshot pool URL, then the same path on ports, then Launchpad by name.
+
+    A base that is already ports.ubuntu.com skips the snapshot URL and the
+    duplicate ports URL. archive.ubuntu.com is not a candidate: it does not
+    publish arm64 debs.
+    """
+    name = os.path.basename(filename)
+    primary = f"{base.rstrip('/')}/{filename}"
+    urls = [primary]
+    if not _is_ports(primary):
+        urls.append(f"{PORTS_BASE}/{filename}")
+    launchpad = f"{LAUNCHPAD_FILES}/{name}"
+    if not primary.startswith(LAUNCHPAD_FILES + "/"):
+        urls.append(launchpad)
+    deduped: list[str] = []
+    for url in urls:
+        if url not in deduped:
+            deduped.append(url)
+    return deduped
+
+
+def acquire_deb(
+    urls: list[str],
+    dest: str,
+    *,
+    delays: tuple[float, ...] = DEB_RETRY_DELAYS,
+    fallback_delays: tuple[float, ...] = FALLBACK_RETRY_DELAYS,
+) -> str:
+    """Download the first URL that works. Returns the URL that served the deb.
+
+    The first URL gets the long deb backoff. A settled 404 there is fatal:
+    the file is unpublished, and another host must not paper over that.
+    A 5xx, 429, or transport error tries the remaining URLs. Those probes
+    use the shorter fallback backoff.
+    """
+    if not urls:
+        raise IndexIncomplete("no deb url")
+    last: IndexIncomplete | None = None
+    for index, url in enumerate(urls):
+        try:
+            download_file(url, dest, delays=delays if index == 0 else fallback_delays)
+            return url
+        except IndexIncomplete as exc:
+            last = exc
+            if index == 0 and not exc.server:
+                raise
+            if index + 1 < len(urls):
+                print(
+                    f"note: {url} failed ({exc}); trying {urls[index + 1]}",
+                    file=sys.stderr,
+                )
+    if last is None:
+        raise IndexIncomplete("no deb url")
+    raise last
+
+
 def unpack_debs(
     codename: str,
     base: str,
@@ -299,6 +407,8 @@ def unpack_debs(
     *,
     fetch=fetch_packages,
     delays: tuple[float, ...] = RETRY_DELAYS,
+    deb_delays: tuple[float, ...] = DEB_RETRY_DELAYS,
+    fallback_delays: tuple[float, ...] = FALLBACK_RETRY_DELAYS,
 ) -> None:
     records = load_records(base, codename, fetch=fetch, delays=delays)
     selected: list[dict[str, str]] = []
@@ -324,14 +434,31 @@ def unpack_debs(
 
     os.makedirs(root, exist_ok=True)
     extracted = 0
+    # Once snapshot.ubuntu.com 5xxs a deb, keep fetching the rest from the
+    # mirror that answered. The next file does not pay the long backoff again.
+    mirror_floor = 0
     for record in selected:
         filename = record.get("Filename", "")
         if not filename.endswith("_arm64.deb"):
             continue
         dest = os.path.join(root, os.path.basename(filename))
-        url = f"{base}/{filename}"
-        print(f"fetch {url}", file=sys.stderr)
-        download_file(url, dest, delays=delays)
+        candidates = [
+            url for url in deb_candidates(base, filename) if _mirror_rank(url) >= mirror_floor
+        ]
+        print(f"fetch {candidates[0]}", file=sys.stderr)
+        got = acquire_deb(
+            candidates,
+            dest,
+            delays=deb_delays,
+            fallback_delays=fallback_delays,
+        )
+        rank = _mirror_rank(got)
+        if rank > mirror_floor:
+            mirror_floor = rank
+            print(
+                f"note: remaining debs will be fetched from {_mirror_label(got)}",
+                file=sys.stderr,
+            )
         subprocess.run(["dpkg-deb", "-x", dest, root], check=True)
         extracted += 1
     print(f"unpacked {extracted} arm64 packages", file=sys.stderr)
@@ -526,9 +653,243 @@ def _self_test_choose() -> None:
     _assert(chosen is None, f"total outage should fail, got {chosen}")
 
 
+def _deb_bytes(name: str) -> bytes:
+    """A minimal arm64 deb whose data member contains usr/lib/.../<name>."""
+    import shutil
+    import tempfile
+
+    work = tempfile.mkdtemp()
+    dest = tempfile.NamedTemporaryFile(suffix=".deb", delete=False)
+    dest.close()
+    try:
+        os.makedirs(os.path.join(work, "DEBIAN"))
+        lib = os.path.join(work, "usr/lib/aarch64-linux-gnu")
+        os.makedirs(lib)
+        with open(os.path.join(work, "DEBIAN/control"), "w", encoding="utf-8") as handle:
+            handle.write(
+                f"Package: {name}\nVersion: 1\nArchitecture: arm64\n"
+                "Maintainer: klardrop-test\nDescription: test\n"
+            )
+        with open(os.path.join(lib, name), "w", encoding="utf-8") as handle:
+            handle.write(name)
+        subprocess.run(
+            ["dpkg-deb", "--build", work, dest.name],
+            check=True,
+            capture_output=True,
+        )
+        with open(dest.name, "rb") as handle:
+            return handle.read()
+    finally:
+        shutil.rmtree(work)
+        os.unlink(dest.name)
+
+
+def _self_test_deb_urls() -> None:
+    filename = "pool/main/o/openssl/libssl-dev_3.5.5-1ubuntu3.8_arm64.deb"
+    base = "https://snapshot.ubuntu.com/ubuntu/20261210T120000Z"
+    urls = deb_candidates(base, filename)
+    _assert(
+        urls
+        == [
+            f"{base}/{filename}",
+            f"{PORTS_BASE}/{filename}",
+            f"{LAUNCHPAD_FILES}/libssl-dev_3.5.5-1ubuntu3.8_arm64.deb",
+        ],
+        f"deb urls {urls}",
+    )
+    ports_urls = deb_candidates(PORTS_BASE, filename)
+    _assert(ports_urls[0] == f"{PORTS_BASE}/{filename}", f"ports primary {ports_urls}")
+    _assert(
+        all("snapshot.ubuntu.com" not in url for url in ports_urls),
+        "ports chain must not go back to snapshot",
+    )
+    _assert(ports_urls[-1] == f"{LAUNCHPAD_FILES}/libssl-dev_3.5.5-1ubuntu3.8_arm64.deb", "launchpad")
+    _assert(len(DEB_RETRY_DELAYS) >= 5, f"deb retries {DEB_RETRY_DELAYS}")
+    _assert(DEB_RETRY_DELAYS[-1] >= 30, f"deb backoff too short {DEB_RETRY_DELAYS}")
+    _assert(sum(DEB_RETRY_DELAYS) > sum(RETRY_DELAYS) * 2, "deb backoff should outlast index retries")
+
+
+def _self_test_deb_fallback() -> None:
+    """Snapshot 5xx falls back to ports and the rest of the set follows.
+
+    A settled 404 does not. When ports also 5xxs, Launchpad is next.
+    """
+    global PORTS_BASE, LAUNCHPAD_FILES
+    import shutil
+    import tempfile
+
+    liba = _deb_bytes("liba")
+    libb = _deb_bytes("libb")
+    libc = _deb_bytes("libc")
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        routes: dict[str, list[object]] = {}
+        seen: list[str] = []
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = self.path.split("?", 1)[0]
+            Handler.seen.append(path)
+            plan = Handler.routes.get(path, [])
+            item: object = plan.pop(0) if plan else 503
+            if isinstance(item, int):
+                self.send_response(item)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            if not isinstance(item, bytes):
+                raise AssertionError(type(item))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(item)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(item)
+            self.close_connection = True
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    root = f"http://127.0.0.1:{port}"
+    snap = f"{root}/snapshot.ubuntu.com/ubuntu/20261210T120000Z"
+    old_ports = PORTS_BASE
+    old_launchpad = LAUNCHPAD_FILES
+    # Point the module's mirror bases at this server for the duration.
+    PORTS_BASE = f"{root}/ubuntu-ports"
+    LAUNCHPAD_FILES = f"{root}/launchpad"
+    fast = (0, 0, 0, 0, 0)
+    short = (0, 0, 0)
+    try:
+        snap_a = "/snapshot.ubuntu.com/ubuntu/20261210T120000Z/pool/main/a/liba/liba_1_arm64.deb"
+        ports_a = "/ubuntu-ports/pool/main/a/liba/liba_1_arm64.deb"
+        snap_b = "/snapshot.ubuntu.com/ubuntu/20261210T120000Z/pool/main/b/libb/libb_1_arm64.deb"
+        ports_b = "/ubuntu-ports/pool/main/b/libb/libb_1_arm64.deb"
+        Handler.routes = {
+            snap_a: [503] * 6,
+            ports_a: [liba],
+            snap_b: [503],
+            ports_b: [libb],
+        }
+        Handler.seen = []
+        index = (
+            "Package: liba\nVersion: 1\nFilename: pool/main/a/liba/liba_1_arm64.deb\n\n"
+            "Package: libb\nVersion: 1\nFilename: pool/main/b/libb/libb_1_arm64.deb\n\n"
+        )
+
+        def fetch(url: str) -> str:
+            if url.endswith("/resolute/main/binary-arm64/Packages.gz"):
+                return index
+            return ""
+
+        out = tempfile.mkdtemp()
+        try:
+            unpack_debs(
+                "resolute",
+                snap,
+                out,
+                ["liba", "libb"],
+                fetch=fetch,
+                delays=short,
+                deb_delays=fast,
+                fallback_delays=short,
+            )
+            with open(os.path.join(out, "usr/lib/aarch64-linux-gnu/liba"), encoding="utf-8") as handle:
+                _assert(handle.read() == "liba", "liba was not unpacked from the ports deb")
+            with open(os.path.join(out, "usr/lib/aarch64-linux-gnu/libb"), encoding="utf-8") as handle:
+                _assert(handle.read() == "libb", "libb was not unpacked after the mirror switch")
+        finally:
+            shutil.rmtree(out)
+        _assert(Handler.seen.count(snap_a) == 6, f"snapshot retries {Handler.seen}")
+        _assert(Handler.seen.count(ports_a) == 1, f"ports fallback {Handler.seen}")
+        _assert(snap_b not in Handler.seen, f"second deb still hit snapshot {Handler.seen}")
+        _assert(Handler.seen.count(ports_b) == 1, f"second deb skipped ports {Handler.seen}")
+
+        # Settled 404: do not ask ports for a file the snapshot says is absent.
+        missing = "/snapshot.ubuntu.com/ubuntu/20261210T120000Z/pool/main/a/liba/missing_1_arm64.deb"
+        Handler.routes = {missing: [404, 404, 404, 404], ports_a: [liba]}
+        Handler.seen = []
+        missing_dir = tempfile.mkdtemp()
+        try:
+            try:
+                acquire_deb(
+                    [
+                        f"{snap}/pool/main/a/liba/missing_1_arm64.deb",
+                        f"{root}/ubuntu-ports/pool/main/a/liba/liba_1_arm64.deb",
+                    ],
+                    os.path.join(missing_dir, "missing.deb"),
+                    delays=(0, 0, 0),
+                    fallback_delays=short,
+                )
+            except IndexIncomplete as exc:
+                _assert(exc.code == 404, f"404 code {exc.code}")
+                _assert(exc.server is False, "404 must not be a server failure")
+            else:
+                raise SystemExit("self-test failed: settled 404 should not fall back")
+        finally:
+            shutil.rmtree(missing_dir)
+        _assert(ports_a not in Handler.seen, f"404 consulted ports {Handler.seen}")
+
+        # Ports 5xx as well: Launchpad serves the deb, and the next file skips both.
+        snap_c = "/snapshot.ubuntu.com/ubuntu/20261210T120000Z/pool/main/c/libc/libc_1_arm64.deb"
+        ports_c = "/ubuntu-ports/pool/main/c/libc/libc_1_arm64.deb"
+        lp_c = "/launchpad/libc_1_arm64.deb"
+        snap_d = "/snapshot.ubuntu.com/ubuntu/20261210T120000Z/pool/main/d/libd/libd_1_arm64.deb"
+        ports_d = "/ubuntu-ports/pool/main/d/libd/libd_1_arm64.deb"
+        lp_d = "/launchpad/libd_1_arm64.deb"
+        libd = _deb_bytes("libd")
+        Handler.routes = {
+            snap_c: [500] * 6,
+            ports_c: [502, 502, 502, 502],
+            lp_c: [libc],
+            snap_d: [500],
+            ports_d: [500],
+            lp_d: [libd],
+        }
+        Handler.seen = []
+        index_cd = (
+            "Package: libc\nVersion: 1\nFilename: pool/main/c/libc/libc_1_arm64.deb\n\n"
+            "Package: libd\nVersion: 1\nFilename: pool/main/d/libd/libd_1_arm64.deb\n\n"
+        )
+
+        def fetch_cd(url: str) -> str:
+            if url.endswith("/resolute/main/binary-arm64/Packages.gz"):
+                return index_cd
+            return ""
+
+        out = tempfile.mkdtemp()
+        try:
+            unpack_debs(
+                "resolute",
+                snap,
+                out,
+                ["libc", "libd"],
+                fetch=fetch_cd,
+                delays=short,
+                deb_delays=fast,
+                fallback_delays=short,
+            )
+            with open(os.path.join(out, "usr/lib/aarch64-linux-gnu/libd"), encoding="utf-8") as handle:
+                _assert(handle.read() == "libd", "libd did not come from launchpad")
+        finally:
+            shutil.rmtree(out)
+        _assert(lp_c in Handler.seen, f"launchpad was not tried {Handler.seen}")
+        _assert(snap_d not in Handler.seen and ports_d not in Handler.seen, f"launchpad switch {Handler.seen}")
+        _assert(Handler.seen.count(lp_d) == 1, f"second launchpad fetch {Handler.seen}")
+    finally:
+        PORTS_BASE = old_ports
+        LAUNCHPAD_FILES = old_launchpad
+        server.shutdown()
+
+
 def self_test() -> None:
     _self_test_fetch_retries()
     _self_test_choose()
+    _self_test_deb_urls()
+    _self_test_deb_fallback()
     print("arm64 archive self-test passed", file=sys.stderr)
 
 

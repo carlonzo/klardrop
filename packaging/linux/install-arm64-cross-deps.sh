@@ -34,10 +34,30 @@
 # older than the host or gives up with "could not choose an arm64 snapshot".
 # arm64_archive.py retries those statuses, ignores an incomplete index, and
 # requests an hour-aligned snapshot id. If no snapshot index can be read, it
-# uses ports.ubuntu.com the same way. This script never passes
-# --allow-downgrades. When every readable archive is older than the host, the
-# arm64 debs are unpacked into the multiarch directories and the host dpkg
-# database is left alone.
+# uses ports.ubuntu.com the same way.
+#
+# Deb downloads retry 5xx for longer than indexes. The Dec 10 nightly exhausted
+# the short index backoff on libssl-dev (503 on the fourth try) and never tried
+# another host: the ports fallback only ran while choosing an index. A deb that
+# still fails with 5xx is fetched from the same pool path on ports.ubuntu.com,
+# then from Launchpad's primary archive by filename (archive.ubuntu.com does
+# not publish arm64). Once one of those serves a deb, the rest of the unpack
+# stays on that mirror.
+#
+# This script never passes --allow-downgrades. Apt can still plan host
+# downgrades when the newest arm64 versions are already >= the image. On
+# Dec 10 snapshot 20261210T120000Z the sentinels matched or were newer
+# (libssl 3.5.5-1ubuntu3.8, libc6 2.43-2ubuntu2.8, gcc-16-base unchanged),
+# and none of those records were phased. The resolute release pocket still
+# publishes the older builds (binutils 2.46-3ubuntu2, zlib 1ubuntu3,
+# libavahi 0.8-18ubuntu1, systemd 259.5) next to the -updates versions the
+# ubuntu-26.04 image has, and apt 3.2's solver selected that older set
+# (29 downgrades). --allow-downgrades would roll the host toolchain back
+# under the Kotlin/Native link. A newer hour-aligned snapshot does not drop
+# the release pocket, so it does not make that transaction installable.
+# The snapshot id stays hour-aligned. When the solver wants a downgrade, or
+# every readable archive is older than the host, the arm64 debs are unpacked
+# into the multiarch directories and the host dpkg database is left alone.
 #
 # GitHub's Ubuntu images do not name archive.ubuntu.com in the source
 # entry itself: deb822 URIs are `mirror+file:/etc/apt/apt-mirrors.txt`, and
