@@ -474,9 +474,10 @@ jobs:
 
       # Link only. See the same step in release-nightly.yml: the arm64 test
       # binaries do not compile (Linux test actuals are in `linuxX64Test`),
-      # and x64 runs that suite. The retry is the same script: a 429 waits
-      # and is retried without --refresh-dependencies; any other failure
-      # still refreshes, because Gradle hides a failed plugin download.
+      # and x64 runs that suite. The retry is the same script: a 429, and a
+      # plugin resolution failure whose HTTP status Gradle hid, wait and
+      # retry without --refresh-dependencies. Any other failure still
+      # refreshes.
       - name: Cross-compile linuxArm64 engine
         shell: bash
         run: bash packaging/linux/link-arm64-engine.sh

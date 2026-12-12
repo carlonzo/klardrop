@@ -1053,11 +1053,11 @@ jobs:
       # link used to exit 0 and fail only later, at tarball staging, so the
       # next step checks the kexe exists and is aarch64.
       #
-      # Maven Central 429s and "plugin was not found" (Gradle hides the HTTP
-      # status of a failed plugin download) are retried in
-      # packaging/linux/link-arm64-engine.sh: 60s, 120s, then 240s. A rate
-      # limit is retried without --refresh-dependencies, which would fetch
-      # every artifact again and keep the limit going.
+      # Maven Central 429s, and "could not resolve plugin artifact" (Gradle
+      # 9.9 hides the HTTP status of a failed plugin download), are retried
+      # in packaging/linux/link-arm64-engine.sh: 60s, 120s, then 240s, without
+      # --refresh-dependencies. Refreshing fetches every artifact again and
+      # keeps the limit going. Other failures still refresh.
       - name: Cross-compile linuxArm64 engine
         shell: bash
         run: bash packaging/linux/link-arm64-engine.sh
