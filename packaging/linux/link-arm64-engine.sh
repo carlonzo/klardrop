@@ -3,19 +3,28 @@
 # Cross-compile the linuxArm64 engine from an x64 host.
 #
 # Maven Central answers a burst of linuxArm64 klib downloads with HTTP 429.
-# Gradle 9 does retry that status (it treats 429 as a transient client error)
-# but only org.gradle.internal.repository.max.tentatives times — default 3,
-# including the first try — with a 1s initial backoff. The previous workflow
-# step then immediately re-ran the link with --refresh-dependencies, which
-# throws away cached artifacts and asks for all of them again while the
-# rate limit is still in effect. Nightly 190 failed that way: the first
-# attempt was a wall of 429s, and the refresh retry died resolving the
-# sqldelight plugin.
+# Gradle 9 retries that status only org.gradle.internal.repository.max.tentatives
+# times — default 3, including the first try — with a 1s initial backoff.
+# Nightly 190 printed the 429s, then a --refresh-dependencies retry died
+# resolving the sqldelight plugin: the refresh throws away cached artifacts
+# and asks for all of them again while the limit is still in effect.
 #
-# Retry the link three more times, waiting 60s, then 120s, then 240s. A log
-# that shows a rate limit is retried without --refresh-dependencies. Any
-# other failure is retried with it, because Gradle reports a failed plugin
-# download as "plugin was not found" and hides the HTTP status.
+# Gradle 9.9 reports a failed plugin download (429, 5xx, or a dropped
+# connection) as "Plugin was not found" / "could not resolve plugin artifact"
+# and drops the cause. --stacktrace does not print it:
+# ArtifactRepositoriesPluginResolver.exists treats any artifact-view failure
+# as "not found" and builds UnknownPluginException with no cause. Nightly 198
+# failed that way. The first attempt lost io.sentry.android.gradle 6.29.0
+# after the root plugins, including sqldelight, had already resolved. The
+# three refresh retries then lost sqldelight. The android and linuxX64 jobs
+# in that run resolved the same plugins, and both marker POMs are on Maven
+# Central, so the versions are not missing. PR 719's arm64 unpack had already
+# finished; Kotlin 2.5.0 and Compose 1.13 were on the last green nightly.
+#
+# Retry the link three more times, waiting 60s, then 120s, then 240s. A
+# visible rate limit and that hidden plugin-resolution failure are retried
+# without --refresh-dependencies. Any other failure is retried with it, in
+# case a truncated download is what is cached.
 #
 # The -D flags are that job's HTTP settings. Gradle 9 reads max.tentatives;
 # the older max.retries name is ignored. Timeouts are milliseconds.
@@ -39,6 +48,12 @@ http_opts=(
 
 is_rate_limit() {
   grep -Eiq 'status code 429|too many requests|rate limit' "$1"
+}
+
+# Gradle hides the HTTP status of a failed plugin download behind this phrase.
+# Refreshing would discard plugins this attempt already resolved.
+is_hidden_plugin_failure() {
+  grep -Eiq 'could not resolve plugin artifact' "$1"
 }
 
 link_once() {
@@ -71,6 +86,9 @@ link_with_retries() {
     if is_rate_limit "$log"; then
       refresh=()
       echo "cross-compile hit a Maven Central rate limit (attempt ${attempt}/${max_attempts}); retrying in ${wait}s without --refresh-dependencies" >&2
+    elif is_hidden_plugin_failure "$log"; then
+      refresh=()
+      echo "cross-compile could not resolve a plugin (attempt ${attempt}/${max_attempts}); Gradle hides the HTTP status, retrying in ${wait}s without --refresh-dependencies" >&2
     else
       refresh=(--refresh-dependencies)
       echo "cross-compile failed (attempt ${attempt}/${max_attempts}); retrying in ${wait}s with --refresh-dependencies" >&2
@@ -108,18 +126,30 @@ case "$MODE" in
     ;;
   plugin-then-ok)
     if [[ "$n" -eq 1 ]]; then
-      echo "Plugin [id: 'app.cash.sqldelight', version: '2.4.1'] was not found" >&2
+      echo "Plugin [id: 'app.cash.sqldelight', version: '2.4.1', apply: false] was not found in any of the following sources:" >&2
+      echo "Plugin Repositories (could not resolve plugin artifact 'app.cash.sqldelight:app.cash.sqldelight.gradle.plugin:2.4.1')" >&2
       exit 1
     fi
     exit 0
     ;;
+  plugin-forever)
+    echo "could not resolve plugin artifact 'io.sentry.android.gradle:io.sentry.android.gradle.gradle.plugin:6.29.0'" >&2
+    exit 1
+    ;;
   plugin-then-rate)
     if [[ "$n" -eq 1 ]]; then
-      echo "Plugin was not found" >&2
+      echo "could not resolve plugin artifact 'app.cash.sqldelight:app.cash.sqldelight.gradle.plugin:2.4.1'" >&2
       exit 1
     fi
     if [[ "$n" -eq 2 ]]; then
       echo "Received status code 429 from server: Too Many Requests" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  compile-then-ok)
+    if [[ "$n" -eq 1 ]]; then
+      echo "e: Compilation failed: unresolved reference" >&2
       exit 1
     fi
     exit 0
@@ -183,7 +213,18 @@ EOF
   first=$(sed -n '1p' "$calls")
   second=$(sed -n '2p' "$calls")
   [[ "$first" != *--refresh-dependencies* ]] || fail "the first attempt should not refresh"
-  [[ "$second" == *--refresh-dependencies* ]] || fail "a non-429 failure should retry with --refresh-dependencies"
+  [[ "$second" != *--refresh-dependencies* ]] || fail "a hidden plugin failure must not pass --refresh-dependencies"
+
+  set +e
+  run_case plugin-forever
+  status=$?
+  set -e
+  [[ "$status" -ne 0 ]] || fail "exhausted plugin failures should fail the step"
+  [[ "$(grep -c . "$calls")" -eq 4 ]] || fail "exhausted plugin failures should stop after 4 tries"
+  [[ "$(paste -sd, "$sleeps")" == "60,120,240" ]] || fail "plugin-forever backoff was $(paste -sd, "$sleeps")"
+  if grep -q -- '--refresh-dependencies' "$calls"; then
+    fail "a hidden plugin failure must not pass --refresh-dependencies"
+  fi
 
   run_case plugin-then-rate
   [[ "$(grep -c . "$calls")" -eq 3 ]] || fail "plugin-then-429 should take 3 tries"
@@ -193,8 +234,16 @@ EOF
   local third
   third=$(sed -n '3p' "$calls")
   [[ "$first" != *--refresh-dependencies* ]] || fail "first attempt refreshed"
-  [[ "$second" == *--refresh-dependencies* ]] || fail "plugin failure should refresh on the next try"
-  [[ "$third" != *--refresh-dependencies* ]] || fail "a later 429 should drop --refresh-dependencies"
+  [[ "$second" != *--refresh-dependencies* ]] || fail "a hidden plugin failure should not refresh on the next try"
+  [[ "$third" != *--refresh-dependencies* ]] || fail "a later 429 should not pass --refresh-dependencies"
+
+  run_case compile-then-ok
+  [[ "$(grep -c . "$calls")" -eq 2 ]] || fail "a compile failure should retry once and succeed"
+  [[ "$(paste -sd, "$sleeps")" == "60" ]] || fail "compile-failure sleep was $(paste -sd, "$sleeps")"
+  first=$(sed -n '1p' "$calls")
+  second=$(sed -n '2p' "$calls")
+  [[ "$first" != *--refresh-dependencies* ]] || fail "the first attempt should not refresh"
+  [[ "$second" == *--refresh-dependencies* ]] || fail "a non-plugin failure should retry with --refresh-dependencies"
 
   echo "link-arm64-engine self-test passed"
 }
