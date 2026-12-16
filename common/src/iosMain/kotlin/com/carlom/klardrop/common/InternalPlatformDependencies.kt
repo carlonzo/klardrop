@@ -185,4 +185,10 @@ public actual class InternalPlatformDependencies(private val applicationInfo: Ap
 
     return localId?.let { "ph://$it" }
   }
+
+  internal actual suspend fun publishReceivedDownload(
+    tempPath: Path,
+    mimeType: String,
+    displayName: String,
+  ): String? = null
 }

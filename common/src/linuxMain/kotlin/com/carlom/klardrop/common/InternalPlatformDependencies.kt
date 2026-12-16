@@ -92,4 +92,10 @@ public actual class InternalPlatformDependencies(private val applicationInfo: Ap
     mimeType: String,
     displayName: String,
   ): String? = null
+
+  internal actual suspend fun publishReceivedDownload(
+    tempPath: Path,
+    mimeType: String,
+    displayName: String,
+  ): String? = null
 }

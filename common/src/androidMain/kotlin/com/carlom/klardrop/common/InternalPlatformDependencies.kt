@@ -207,4 +207,10 @@ public actual class InternalPlatformDependencies(private val context: Context, p
     runCatching { SystemFileSystem.delete(tempPath) }
     uri.toString()
   }
+
+  internal actual suspend fun publishReceivedDownload(
+    tempPath: Path,
+    mimeType: String,
+    displayName: String,
+  ): String? = publishToPublicKlardropDownloads(context, tempPath, mimeType, displayName)
 }
