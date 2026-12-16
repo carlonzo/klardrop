@@ -3,10 +3,9 @@
     <!-- Used when sharing OUTGOING files via FileKit's share intent. -->
     <cache-path name="shared_files" path="shared/" />
 
-    <!-- INCOMING non-media files land in DIRECTORY_DOWNLOADS via PlatformFileSystemImpl
-         (see getDownloadStoragePath) and are opened with FileProvider.getUriForFile.
-         Without this entry the FileProvider would refuse to wrap the file URI and
-         tap-to-open would fail for PDFs, docs, etc. -->
+    <!-- Legacy (API 28 and below) receives land in public Download/klardrop and are
+         opened with FileProvider.getUriForFile. path="Download/" covers that subfolder.
+         API 29+ receives are MediaStore content URIs and do not use this entry. -->
     <external-path name="downloads" path="Download/" />
 
     <!-- Mid-transfer temp files live in app cache; exposed so a partially saved/failed

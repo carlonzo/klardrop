@@ -48,6 +48,24 @@ public expect class InternalPlatformDependencies {
    * On success the temp file SHOULD be removed by the implementation.
    */
   internal suspend fun saveMediaToGallery(tempPath: Path, mimeType: String, displayName: String): String?
+
+  /**
+   * Copy a received file into the public Downloads/klardrop folder and return a location
+   * the chat can persist.
+   *
+   * Android is the only platform that implements this: a `content://` URI from
+   * MediaStore (`RELATIVE_PATH` `Download/klardrop/`) on API 29+, or an absolute path under
+   * the legacy public Download/klardrop directory on older releases. Every other platform
+   * returns null so [com.carlom.klardrop.common.utils.PlatformFileSystem.moveToStorage] keeps
+   * its existing gallery or filesystem save.
+   *
+   * Throws when Android attempts the publish and cannot finish it (missing legacy storage
+   * permission, MediaStore rejection). The receive pipeline catches that, marks the transfer
+   * failed, and shows the message — it does not crash the process.
+   *
+   * On success the temp file SHOULD be removed by the implementation.
+   */
+  internal suspend fun publishReceivedDownload(tempPath: Path, mimeType: String, displayName: String): String?
 }
 
 public expect object CommonPlatformDependencies {

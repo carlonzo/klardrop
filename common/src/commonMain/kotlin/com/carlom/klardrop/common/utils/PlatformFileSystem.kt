@@ -98,6 +98,13 @@ internal class PlatformFileSystemImpl(
   }
 
   override suspend fun moveToStorage(path: Path, mimeType: String): Path? {
+    // Android publishes every received file — images, video, and everything else — into
+    // public Downloads/klardrop. Other platforms return null and keep the paths below.
+    val published = platformDependencies.publishReceivedDownload(path, mimeType, path.name)
+    if (published != null) {
+      return Path(published)
+    }
+
     val platformFile = PlatformFile(path)
 
     val deviceType = CommonPlatformDependencies.deviceType()
@@ -123,11 +130,9 @@ internal class PlatformFileSystemImpl(
         // which is exactly how three same-named files clobbered each other.
         val destinationPath = getAvailableFilePath(storagePath, path.name, SystemFileSystem)
 
-        // Try atomicMove first — same-filesystem (rename) is fastest. On Android the temp
-        // file lives in app cache (`/data/data/...`) and the destination is the user's
-        // Downloads (`/storage/emulated/0/Download`), which sit on different mount points;
-        // ATOMIC_MOVE refuses cross-device renames with AtomicMoveNotSupportedException.
-        // Fall back to a copy-and-delete so the file still lands in Downloads.
+        // Try atomicMove first — same-filesystem (rename) is fastest. When the staged file
+        // and the download directory are on different mount points, ATOMIC_MOVE refuses the
+        // rename. Fall back to a copy-and-delete so the file still lands in the download folder.
         runCatching { SystemFileSystem.atomicMove(path, destinationPath) }
           .recoverCatching {
             log("PlatformFileSystem", "atomicMove failed (${it::class.simpleName}: ${it.message}); copying then deleting")

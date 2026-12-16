@@ -30,6 +30,10 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
                      android:maxSdkVersion="32"/>
+    <!-- API 28 and below write received files into public Download/klardrop with the
+         legacy file API, which needs this. API 29+ inserts through MediaStore and does not. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+                     android:maxSdkVersion="28"/>
 
     <application
             android:name=".KlarDropApplication"
@@ -77,10 +81,9 @@
                 android:exported="false"
                 android:foregroundServiceType="connectedDevice"/>
 
-        <!-- FileProvider used by InternalPlatformDependencies.openFile to hand non-content
-             URIs (regular files saved to Downloads / cache / files) to viewer apps. Image
-             and video receives go through MediaStore and use content:// URIs directly,
-             bypassing this provider — but it's still needed for PDFs, docs, etc. -->
+        <!-- FileProvider used by InternalPlatformDependencies.openFile to hand filesystem
+             paths (legacy public Download/klardrop files, cache, files) to viewer apps.
+             API 29+ receives are MediaStore content:// URIs and skip this provider. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.provider"
