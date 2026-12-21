@@ -16,12 +16,14 @@ import com.carlom.klardrop.common.utils.Coroutines
 import com.carlom.klardrop.common.utils.DeviceType
 import com.carlom.klardrop.common.utils.OsType
 import com.carlom.klardrop.common.utils.log
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onCompletion
@@ -30,6 +32,30 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Holds at most one job, replaced atomically. A plain `job?.cancel(); job = launch {}` lets two
+ * threads both launch and one job become unreachable, so it runs forever (for a browse: one leaked
+ * mDNS client and thread each). Hand in lazy jobs; only the one that lands here is started.
+ */
+private class JobSlot {
+  private val job = MutableStateFlow<Job?>(null)
+
+  val isSet: Boolean get() = job.value != null
+  val isRunning: Boolean get() = job.value?.isCompleted == false
+
+  fun replace(new: Job?) {
+    job.getAndUpdate { new }?.cancel()
+    new?.start()
+  }
+
+  fun startIfIdle(create: () -> Job) {
+    val current = job.value
+    if (current?.isCompleted == false) return
+    val new = create()
+    if (job.compareAndSet(current, new)) new.start() else new.cancel()
+  }
+}
 
 /**
  * Service that keeps emitting pings to announce availability and discover new devices or update info of the known ones
@@ -54,8 +80,8 @@ internal class DiscoveryNetwork(
 
   private val discoveryScope = coroutines.newScope(SupervisorJob() + coroutines.ioDispatcher)
 
-  private var nearbySharePublishJob: Job? = null
-  private var klardropPublishJob: Job? = null
+  private val nearbySharePublishJob = JobSlot()
+  private val klardropPublishJob = JobSlot()
   private var nearbySharePort: Int? = null
 
   /**
@@ -73,10 +99,10 @@ internal class DiscoveryNetwork(
   private var bleScanLowPower = false
   private var bleAdvertiseLowPower = false
 
-  private var klardropDiscoveryJob: Job? = null
-  private var nearbyDiscoveryJob: Job? = null
-  val isBrowsingKlardrop: Boolean get() = klardropDiscoveryJob != null
-  val isBrowsingNearbyShare: Boolean get() = nearbyDiscoveryJob != null
+  private val klardropDiscoveryJob = JobSlot()
+  private val nearbyDiscoveryJob = JobSlot()
+  val isBrowsingKlardrop: Boolean get() = klardropDiscoveryJob.isSet
+  val isBrowsingNearbyShare: Boolean get() = nearbyDiscoveryJob.isSet
   private var lifecycleSubscription: Job? = null
 
   /**
@@ -92,10 +118,10 @@ internal class DiscoveryNetwork(
    * Running debounce job — cancelled when a second trigger arrives within the
    * debounce window, collapsing concurrent triggers to a single restart.
    */
-  private var browseRestartDebounceJob: Job? = null
+  private val browseRestartDebounceJob = JobSlot()
 
   /** Monitors visible-devices flow and triggers browse-refresh on peer churn. */
-  private var peerLossWatchJob: Job? = null
+  private val peerLossWatchJob = JobSlot()
 
   /**
    * Periodic backstop job — while a peer lacks Klardrop transport, retries the
@@ -103,7 +129,7 @@ internal class DiscoveryNetwork(
    * [BROWSE_BACKSTOP_MAX_RETRIES]; cancelled when the peer regains a Klardrop
    * connection. See [startKlardropBrowseRestartGuards].
    */
-  private var periodicBackstopJob: Job? = null
+  private val periodicBackstopJob = JobSlot()
 
   init {
     startNetworkLifecycleSubscription()
@@ -135,8 +161,8 @@ internal class DiscoveryNetwork(
 
     // Re-launch any active discovery flows so they bind to the freshly
     // rebuilt mDNS instances.
-    if (klardropDiscoveryJob != null) discoveryKlardropDevices()
-    if (nearbyDiscoveryJob != null) discoveryNearbyShareDevices()
+    if (klardropDiscoveryJob.isSet) discoveryKlardropDevices()
+    if (nearbyDiscoveryJob.isSet) discoveryNearbyShareDevices()
 
     // Re-publish active services on the same ports.
     publishedKlardropPort?.let { republishKlardrop(it) }
@@ -157,12 +183,11 @@ internal class DiscoveryNetwork(
   }
   
   private fun republishNearbyShare(port: Int, deviceInfo: CurrentDevice? = null) {
-    nearbySharePublishJob?.cancel()
-    nearbySharePublishJob = discoveryScope.launch {
+    nearbySharePublishJob.replace(discoveryScope.launch(start = CoroutineStart.LAZY) {
       val currentDeviceInfo = deviceInfo ?: currentDeviceProvider.get()
       val registerServiceInfo = nearbyShareDiscoveryUtils.getRegisterServiceInfo(port, currentDeviceInfo)
       serviceDiscoveryMdns.registerService(registerServiceInfo)
-    }
+    })
   }
 
   fun startPublishKlardrop(port: Int) {
@@ -201,12 +226,11 @@ internal class DiscoveryNetwork(
   }
   
   private fun republishKlardrop(port: Int, deviceInfo: CurrentDevice? = null) {
-    klardropPublishJob?.cancel()
-    klardropPublishJob = discoveryScope.launch {
+    klardropPublishJob.replace(discoveryScope.launch(start = CoroutineStart.LAZY) {
       val currentDeviceInfo = deviceInfo ?: currentDeviceProvider.get()
       val registerServiceInfo = klardropDiscoveryUtils.getRegisterServiceInfo(port, currentDeviceInfo)
       serviceDiscoveryMdns.registerService(registerServiceInfo)
-    }
+    })
   }
   
   private fun startDeviceFlowSubscriptionIfNeeded() {
@@ -236,8 +260,7 @@ internal class DiscoveryNetwork(
 
   fun discoveryNearbyShareDevices() {
 
-    nearbyDiscoveryJob?.cancel()
-    nearbyDiscoveryJob = serviceDiscoveryMdns.discoverServices(NEARBY_SERVICE_TYPE)
+    val browse = serviceDiscoveryMdns.discoverServices(NEARBY_SERVICE_TYPE)
       .onCompletion { log("DiscoveryNetwork", "Discovery completed for Nearby discovery") }
       .onEach { event ->
         runCatching {
@@ -264,17 +287,15 @@ internal class DiscoveryNetwork(
           log("DiscoveryNetwork", "Failed handling Nearby discovery event: ${it.message}", it)
         }
       }
-      .launchIn(discoveryScope)
-
+    nearbyDiscoveryJob.replace(discoveryScope.launch(start = CoroutineStart.LAZY) { browse.collect() })
   }
 
   fun discoveryKlardropDevices() {
 
-    klardropDiscoveryJob?.cancel()
     klardropBrowseStartCount.update { it + 1 }
     log("DiscoveryNetwork", "Starting klardrop browse #${klardropBrowseStartCount.value}")
 
-    klardropDiscoveryJob = serviceDiscoveryMdns.discoverServices(KLARDROP_SERVICE_TYPE)
+    val browse = serviceDiscoveryMdns.discoverServices(KLARDROP_SERVICE_TYPE)
       .onCompletion { log("DiscoveryNetwork", "Discovery completed for Klardrop discovery") }
       .onEach { event ->
         // One bad peer TXT/name must not cancel the whole browse job (that hit CEH → SIGABRT).
@@ -307,7 +328,8 @@ internal class DiscoveryNetwork(
           log("DiscoveryNetwork", "Failed handling Klardrop discovery event: ${it.message}", it)
         }
 
-      }.launchIn(discoveryScope)
+      }
+    klardropDiscoveryJob.replace(discoveryScope.launch(start = CoroutineStart.LAZY) { browse.collect() })
 
     // Start the browse-restart guard jobs once (idempotent).
     startKlardropBrowseRestartGuards()
@@ -344,8 +366,8 @@ internal class DiscoveryNetwork(
     // When any peer has no KlardropConnection, request a debounced browse refresh.
     // Also controls the periodic backstop: starts it when non-klardrop peers appear,
     // stops it when they all recover.
-    if (peerLossWatchJob?.isActive != true) {
-      peerLossWatchJob = visibleDevices.visibleDevices
+    peerLossWatchJob.startIfIdle {
+      val watch = visibleDevices.visibleDevices
         .map { snapshot ->
           // Emit the set of deviceIds that currently have NO Klardrop connection but ARE visible.
           snapshot.values
@@ -365,7 +387,7 @@ internal class DiscoveryNetwork(
             stopPeriodicBackstop("all peers recovered klardrop transport")
           }
         }
-        .launchIn(discoveryScope)
+      discoveryScope.launch(start = CoroutineStart.LAZY) { watch.collect() }
     }
   }
 
@@ -382,9 +404,11 @@ internal class DiscoveryNetwork(
    * no further restarts even before being explicitly stopped.
    */
   private fun startPeriodicBackstopIfNeeded() {
-    if (periodicBackstopJob?.isActive == true) return  // already running
+    periodicBackstopJob.startIfIdle { periodicBackstop() }
+  }
 
-    periodicBackstopJob = discoveryScope.launch {
+  private fun periodicBackstop(): Job =
+    discoveryScope.launch(start = CoroutineStart.LAZY) {
       var retries = 0
       while (retries < BROWSE_BACKSTOP_MAX_RETRIES) {
         delay(BROWSE_BACKSTOP_INTERVAL)
@@ -412,13 +436,11 @@ internal class DiscoveryNetwork(
         log("DiscoveryNetwork", "periodic backstop: reached retry cap ($BROWSE_BACKSTOP_MAX_RETRIES); stopping to avoid battery drain")
       }
     }
-  }
 
   private fun stopPeriodicBackstop(reason: String) {
-    if (periodicBackstopJob?.isActive == true) {
+    if (periodicBackstopJob.isRunning) {
       log("DiscoveryNetwork", "periodic backstop: stopping ($reason)")
-      periodicBackstopJob?.cancel()
-      periodicBackstopJob = null
+      periodicBackstopJob.replace(null)
     }
   }
 
@@ -435,15 +457,14 @@ internal class DiscoveryNetwork(
    * test schedulers ([kotlinx.coroutines.test.TestScope]).
    */
   internal fun requestKlardropDiscoveryRefresh(reason: String = "") {
-    if (klardropDiscoveryJob == null) return  // browsing not active; nothing to restart
+    if (!klardropDiscoveryJob.isSet) return  // browsing not active; nothing to restart
 
-    browseRestartDebounceJob?.cancel()
-    browseRestartDebounceJob = discoveryScope.launch {
+    browseRestartDebounceJob.replace(discoveryScope.launch(start = CoroutineStart.LAZY) {
       log("DiscoveryNetwork", "browse refresh scheduled (reason: $reason); debounce ${BROWSE_RESTART_DEBOUNCE}")
       delay(BROWSE_RESTART_DEBOUNCE)
       log("DiscoveryNetwork", "browse refresh: restarting klardrop browse ($reason)")
       discoveryKlardropDevices()
-    }
+    })
   }
 
   fun startPublishBle(lowPower: Boolean = false) {
@@ -520,10 +541,8 @@ internal class DiscoveryNetwork(
   fun stopPublishMdns() {
     publishedKlardropPort = null
     nearbySharePort = null
-    klardropPublishJob?.cancel()
-    klardropPublishJob = null
-    nearbySharePublishJob?.cancel()
-    nearbySharePublishJob = null
+    klardropPublishJob.replace(null)
+    nearbySharePublishJob.replace(null)
   }
 
   /**
@@ -532,15 +551,11 @@ internal class DiscoveryNetwork(
    */
   fun stopBrowsing() {
     listOf(
-      klardropDiscoveryJob, nearbyDiscoveryJob, bleScanJob,
       browseRestartDebounceJob, peerLossWatchJob, periodicBackstopJob,
-    ).forEach { it?.cancel() }
-    klardropDiscoveryJob = null
-    nearbyDiscoveryJob = null
+      klardropDiscoveryJob, nearbyDiscoveryJob,
+    ).forEach { it.replace(null) }
+    bleScanJob?.cancel()
     bleScanJob = null
-    browseRestartDebounceJob = null
-    peerLossWatchJob = null
-    periodicBackstopJob = null
   }
 
   /**
