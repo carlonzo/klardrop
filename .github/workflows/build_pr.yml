@@ -186,27 +186,25 @@ jobs:
     name: Test (macOS / iOS)
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    # xcode-27 is the GitHub-hosted Apple Silicon image that ships Xcode 27
-    # (macOS 27; there is no macos-27 label). Installed copies, from
-    # actions/runner-images images/macos/xcode-27-arm64-Readme.md:
-    #   27.2  /Applications/Xcode_27.2.app  build 27B52    iOS 27.2 SDK
-    #   27.1  /Applications/Xcode_27.1.app  build 27A9275  image default, iOS 27.1 SDK
-    #   27.0  /Applications/Xcode_27.app    build 27A266a  iOS 27.0 SDK
-    # Pin 27.0.0, not the image default and not latest-stable. Kotlin 2.5.0's
-    # tested maximum is Xcode 27.0 (XcodeVersion.maxTested); a newer 27.x makes
-    # the Kotlin Gradle plugin emit XcodeVersionTooHighWarning, and the
-    # Kotlin/Native platform libs are built against the iOS 27.0 SDK. That SDK
-    # is what clears App Store Connect ITMS-90725. setup-xcode runs xcode-select
-    # so the job does not keep the image default (27.1). Quoted so YAML does
-    # not strip the trailing ".0" and semver-match a different 27.x.
-    runs-on: xcode-27
+    # TEMPORARY: PR CI only. GitHub's public xcode-27 image 20261216.0451
+    # hangs after an iOS simulator boot (load 400+, never settles):
+    # https://github.com/actions/runner-images/issues/15553
+    # macos-26 ships Xcode 26.0.1–26.6 (default 26.6 at
+    # /Applications/Xcode_26.6.app, iOS 26.5 SDK) and is NOT Xcode 27.
+    # Simulator boot on macos-26 spikes, then settles. Nightly and release
+    # workflows stay on xcode-27 / Xcode 27.0.0.
+    # Revert: restore runs-on: xcode-27 and xcode-version: '27.0.0', drop
+    # the rust-macos needs/if guard below, and put back the xcode-27 comments.
+    # Pin 26.6 rather than latest-stable so a later macos-26 image cannot
+    # silently pick a different 26.x. Quoted so YAML keeps the version string.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
 
-      - name: Select Xcode 27.0
+      - name: Select Xcode 26.6
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '27.0.0'
+          xcode-version: '26.6'
 
       - name: Set up JDK 25
         uses: actions/setup-java@v6
@@ -350,7 +348,8 @@ jobs:
       # multiple attempts", while this job held the only macos-26 runner.
       # The workflow concurrency group did not do it (this job kept running)
       # and neither did a timeout (no step had started; the step timeout is
-      # 45 minutes). One Apple runner job per PR avoids the queue. JDK 25 is still
+      # 45 minutes). One concurrent macos-26 job per PR avoids the queue
+      # (rust-macos waits for this job while both share that label). JDK 25 is still
       # the selected JDK here; the Apple app build below switches to 21.
       # iosApp-only PRs skip this step (desktop_jvm is false) without asking
       # for another runner.
@@ -444,12 +443,17 @@ jobs:
 
   # Apple Silicon Rust client. Linux cargo test/clippy/fmt/release now live in
   # the Linux job, next to the fixtures that link the release binary.
-  # No Xcode and no Kotlin/Native, only cargo. Stays on macos-26 so it does
-  # not take an xcode-27 runner from the Apple job above.
+  # No Xcode and no Kotlin/Native, only cargo. TEMPORARY: waits for
+  # build-macos so this PR never asks for two macos-26 runners at once
+  # (run 39479916747: a second macos-26 job was never acquired). `!cancelled()`
+  # still runs this job when build-macos is skipped (cli-rust-only PRs) or
+  # failed. The CI aggregator already treats skipped as a pass and anything
+  # else as a failure. Revert this needs/if guard when build-macos returns
+  # to xcode-27.
   rust-macos:
     name: Rust client (macos-14)
-    needs: changes
-    if: needs.changes.outputs.rust_macos == 'true'
+    needs: [changes, build-macos]
+    if: ${{ !cancelled() && needs.changes.outputs.rust_macos == 'true' }}
     runs-on: macos-26
     defaults:
       run:
