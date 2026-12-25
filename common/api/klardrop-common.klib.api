@@ -250,6 +250,7 @@ abstract interface com.carlom.klardrop.common.communication/ConnectionsPool { //
 abstract interface com.carlom.klardrop.common.communication/Messenger { // com.carlom.klardrop.common.communication/Messenger|null[0]
     abstract fun receive(): kotlinx.coroutines.flow/Flow<kotlin/Pair<kotlin/String, kotlinx.coroutines.flow/Flow<com.carlom.klardrop.common.receiver/ReceiveMessageUpdate>>> // com.carlom.klardrop.common.communication/Messenger.receive|receive(){}[0]
     abstract fun send(kotlin/String, com.carlom.klardrop.common.communication.message/SendMessageRequest): kotlinx.coroutines.flow/Flow<com.carlom.klardrop.common.communication/MessengerSendProgress> // com.carlom.klardrop.common.communication/Messenger.send|send(kotlin.String;com.carlom.klardrop.common.communication.message.SendMessageRequest){}[0]
+    open fun outgoingTransfer(kotlin/String): kotlinx.coroutines.flow/Flow<com.carlom.klardrop.common.communication/MessengerSendProgress?> // com.carlom.klardrop.common.communication/Messenger.outgoingTransfer|outgoingTransfer(kotlin.String){}[0]
 }
 
 abstract interface com.carlom.klardrop.common.communication/TransferAnchor { // com.carlom.klardrop.common.communication/TransferAnchor|null[0]

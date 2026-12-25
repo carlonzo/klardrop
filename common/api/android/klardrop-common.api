@@ -131,8 +131,13 @@ public abstract interface class com/carlom/klardrop/common/communication/Connect
 }
 
 public abstract interface class com/carlom/klardrop/common/communication/Messenger {
+	public fun outgoingTransfer (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun receive ()Lkotlinx/coroutines/flow/Flow;
 	public abstract fun send (Ljava/lang/String;Lcom/carlom/klardrop/common/communication/message/SendMessageRequest;)Lkotlinx/coroutines/flow/Flow;
+}
+
+public final class com/carlom/klardrop/common/communication/Messenger$DefaultImpls {
+	public static fun outgoingTransfer (Lcom/carlom/klardrop/common/communication/Messenger;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 }
 
 public final class com/carlom/klardrop/common/communication/MessengerKt {
