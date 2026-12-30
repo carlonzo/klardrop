@@ -3,6 +3,7 @@ import com.android.build.api.dsl.LibraryExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 
 group = "com.carlom.klardrop"
@@ -68,6 +69,17 @@ subprojects {
   tasks.withType<JavaCompile>().configureEach {
     sourceCompatibility = javaVersion.toString()
     targetCompatibility = javaVersion.toString()
+  }
+
+  // Temporary: PR CI sets klardrop.iosSimulatorId so iosSimulatorArm64Test runs
+  // on one chosen simulator. Unset locally and in other workflows, so Kotlin's
+  // default device selection is unchanged. See
+  // https://github.com/actions/runner-images/issues/15553
+  tasks.withType<KotlinNativeSimulatorTest>().configureEach {
+    val pinnedSimulatorId = providers.gradleProperty("klardrop.iosSimulatorId")
+    if (pinnedSimulatorId.isPresent) {
+      device.set(pinnedSimulatorId)
+    }
   }
 
   // Workaround for Kotlin 2.4.20 swift-export bug:
