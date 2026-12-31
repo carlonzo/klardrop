@@ -208,6 +208,75 @@ jobs:
         with:
           xcode-version: '27.0.0'
 
+      # Temporary: pin PR simulator tests to iOS 27.2 while xcode-27 image
+      # 20261216.0451 hangs after a simulator boot.
+      # https://github.com/actions/runner-images/issues/15553
+      # Keep Xcode 27.0.0: on this image CoreSimulator is shared, and Xcode 27.1
+      # already lists and boots the iOS 27.2 runtime. Fail here if 27.0 cannot
+      # see an iOS 27.2 iPhone, rather than falling back to another runtime.
+      - name: Log runner image and select iOS 27.2 simulator
+        run: |
+          set -euo pipefail
+          echo "ImageOS=${ImageOS:-unknown}"
+          echo "ImageVersion=${ImageVersion:-unknown}"
+          echo "RUNNER_OS=${RUNNER_OS:-unknown}"
+          sw_vers
+          xcodebuild -version
+          echo "xcode-select: $(xcode-select -p)"
+          echo "=== simctl runtimes ==="
+          xcrun simctl list runtimes
+          echo "=== simctl devices available ==="
+          xcrun simctl list devices available
+          DEST_INFO="$(python3 - <<'PY'
+          import json, subprocess, sys
+          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
+          devices = json.loads(raw)["devices"]
+          generic_runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+          duo_runtime = "com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4"
+          preferred_names = [
+              "iPhone 18 Pro",
+              "iPhone 17",
+              "iPhone 17e",
+              "iPhone 18 Pro Max",
+              "iPhone Air",
+              "iPhone Duo",
+          ]
+          candidates = []
+          for runtime, entries in devices.items():
+              if runtime not in (generic_runtime, duo_runtime):
+                  continue
+              for device in entries:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  candidates.append((runtime, name, device["udid"]))
+          if not candidates:
+              print("no available iOS 27.2 iPhone simulator", file=sys.stderr)
+              print("available runtimes:", ", ".join(sorted(devices)), file=sys.stderr)
+              sys.exit(1)
+          def rank(item):
+              runtime, name, _udid = item
+              runtime_rank = 0 if runtime == generic_runtime else 1
+              try:
+                  name_rank = preferred_names.index(name)
+              except ValueError:
+                  name_rank = len(preferred_names)
+              return (runtime_rank, name_rank, name)
+          runtime, name, udid = sorted(candidates, key=rank)[0]
+          print(f"{udid}\t{name}\t{runtime}")
+          PY
+          )"
+          DEST_ID="${DEST_INFO%%$'\t'*}"
+          DEST_REST="${DEST_INFO#*$'\t'}"
+          DEST_NAME="${DEST_REST%%$'\t'*}"
+          DEST_RUNTIME="${DEST_REST#*$'\t'}"
+          echo "IOS_SIMULATOR_ID=${DEST_ID}" >> "$GITHUB_ENV"
+          echo "IOS_SIMULATOR_NAME=${DEST_NAME}" >> "$GITHUB_ENV"
+          echo "IOS_SIMULATOR_RUNTIME=${DEST_RUNTIME}" >> "$GITHUB_ENV"
+          echo "Selected iOS simulator: ${DEST_NAME} ${DEST_ID} runtime=${DEST_RUNTIME}"
+
       - name: Set up JDK 25
         uses: actions/setup-java@v6
         with:
@@ -305,9 +374,9 @@ jobs:
           path: ~/.konan
           key: konan-${{ runner.os }}-${{ hashFiles('gradle/dependencies.toml') }}
 
-      - name: Run macOS + iOS native tests
-        # iOS Simulator + macOS native cover the shared KMP modules that Linux
-        # cannot build (klardrop-common, presentation, protos, control-plane).
+      - name: Run macOS native tests
+        # macOS native covers the shared KMP modules that Linux cannot build
+        # (klardrop-common, presentation, protos, control-plane).
         # :control-plane is here for its macosArm64 target specifically: its
         # POSIX control-file actual, its per-platform capability set and the
         # ktor-network bind are the parts the shipped Klardrop.app runs and no
@@ -318,10 +387,8 @@ jobs:
         # Step-level timeout (NOT job-level): a wedged native test — e.g. a
         # real-socket integration test whose runTest watchdog can't preempt a
         # blocked Kotlin/Native worker — otherwise runs to the 6h job default.
-        # macOS and iOS Simulator tests are two sequential Gradle invocations
-        # with --no-parallel: a single invocation schedules both native test workers
-        # at once, and on a 3-core runner that contention has been observed to push
-        # real-socket tests past this 60-minute step timeout.
+        # macOS tests stay ahead of the simulator boot so a hung iOS runtime
+        # cannot stall them. --no-parallel matches the previous combined step.
         timeout-minutes: 60
         run: |
           ./gradlew --no-parallel \
@@ -329,7 +396,30 @@ jobs:
             :presentation:macosArm64Test \
             :protos:macosArm64Test \
             :control-plane:macosArm64Test
+
+      # Temporary: boot the same iOS 27.2 device Gradle and xcodebuild will use.
+      # https://github.com/actions/runner-images/issues/15553
+      - name: Boot iOS 27.2 simulator
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          echo "ImageVersion=${ImageVersion:-unknown}"
+          echo "Booting ${IOS_SIMULATOR_NAME} ${IOS_SIMULATOR_ID} runtime=${IOS_SIMULATOR_RUNTIME}"
+          xcrun simctl boot "${IOS_SIMULATOR_ID}" || true
+          xcrun simctl bootstatus "${IOS_SIMULATOR_ID}" -b
+          xcrun simctl list devices | grep -F "${IOS_SIMULATOR_ID}"
+          echo "load after boot: $(sysctl -n vm.loadavg)"
+
+      - name: Run iOS native tests
+        timeout-minutes: 60
+        run: |
+          echo "Gradle iOS simulator: ${IOS_SIMULATOR_NAME} ${IOS_SIMULATOR_ID} runtime=${IOS_SIMULATOR_RUNTIME}"
+          echo "ImageVersion=${ImageVersion:-unknown}"
+          echo "load before Gradle iOS tests: $(sysctl -n vm.loadavg)"
+          # Temporary: pin iosSimulatorArm64Test to the booted iOS 27.2 device.
+          # https://github.com/actions/runner-images/issues/15553
           ./gradlew --no-parallel \
+            -Pklardrop.iosSimulatorId="${IOS_SIMULATOR_ID}" \
             :klardrop-common:iosSimulatorArm64Test \
             :presentation:iosSimulatorArm64Test \
             :protos:iosSimulatorArm64Test
@@ -369,36 +459,19 @@ jobs:
       # One concrete arm64 simulator for build-for-testing and test-without-building.
       # A generic destination cannot boot, and a second destination is a different
       # build description, which is what made `xcodebuild test` compile iosApp again.
+      # Temporary: reuse the iOS 27.2 device already used by the Gradle simulator
+      # tests. See https://github.com/actions/runner-images/issues/15553
       - name: Select iOS simulator
         run: |
           set -euo pipefail
-          DEST_ID="$(python3 - <<'PY'
-          import json, subprocess, sys
-          raw = subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"], text=True)
-          devices = json.loads(raw)["devices"]
-          preferred = []
-          fallback = []
-          for runtime, entries in devices.items():
-              if "iOS" not in runtime:
-                  continue
-              for device in entries:
-                  if not device.get("isAvailable", True):
-                      continue
-                  name = device.get("name", "")
-                  if not name.startswith("iPhone"):
-                      continue
-                  fallback.append(device["udid"])
-                  if "Pro" not in name and "SE" not in name and "mini" not in name:
-                      preferred.append(device["udid"])
-          chosen = preferred or fallback
-          if not chosen:
-              print("no available iPhone simulator", file=sys.stderr)
-              sys.exit(1)
-          print(chosen[0])
-          PY
-          )"
-          echo "IOS_SIMULATOR_ID=${DEST_ID}" >> "$GITHUB_ENV"
-          echo "iOS simulator: ${DEST_ID}"
+          if [[ -z "${IOS_SIMULATOR_ID:-}" ]]; then
+            echo "no iOS 27.2 iPhone simulator was selected" >&2
+            exit 1
+          fi
+          echo "ImageVersion=${ImageVersion:-unknown}"
+          echo "xcodebuild destination: ${IOS_SIMULATOR_NAME} ${IOS_SIMULATOR_ID} runtime=${IOS_SIMULATOR_RUNTIME}"
+          xcrun simctl list devices | grep -F "${IOS_SIMULATOR_ID}"
+          echo "load before xcodebuild: $(sysctl -n vm.loadavg)"
 
       - name: Build iOS app for testing
         # ARCHS=arm64: the KMP framework only has an iosSimulatorArm64 slice.
