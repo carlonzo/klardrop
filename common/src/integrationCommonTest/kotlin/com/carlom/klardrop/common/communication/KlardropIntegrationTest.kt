@@ -28,8 +28,13 @@ import com.carlom.klardrop.common.trust.InMemoryTrustStorage
 import com.carlom.klardrop.common.utils.Clock
 import io.github.vinceglb.filekit.PlatformFile
 import io.github.vinceglb.filekit.path
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -47,6 +52,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
@@ -357,6 +363,43 @@ class KlardropIntegrationTest {
 
   @Test
   fun testMessengerReconnectionFromBothSides() = testMessengerReconnection(clientDropsConnection = true, serverDropsConnection = true)
+
+  /**
+   * A chat screen reopened mid-transfer never called send(), so it has no progress flow of its own.
+   * The messenger has to expose the in-flight send to it, and drop it once the send is over.
+   */
+  @Test
+  fun testFileSendIsObservableWithoutTheSendFlow() = integrationTest(timeout = 60.seconds) {
+    testContext.setupServerAndClient(DeviceConnectionType.KLARDROP)
+
+    val messenger = testContext.clientCommunicationModule.messenger()
+    // Unconfined, so each registry update is recorded inline instead of being conflated away.
+    val observer = CoroutineScope(Dispatchers.Unconfined)
+    val seen = MutableStateFlow<List<MessengerSendProgress?>>(emptyList())
+    val seenByOther = MutableStateFlow<List<MessengerSendProgress?>>(emptyList())
+    observer.launch {
+      messenger.outgoingTransfer(testContext.serverDeviceIdForTest()).collect { p -> seen.update { it + p } }
+    }
+    observer.launch {
+      messenger.outgoingTransfer("other001").collect { p -> seenByOther.update { it + p } }
+    }
+
+    try {
+      turbineScope(timeout = 30.seconds) {
+        with(testContext) {
+          sendAndVerifyFile("big.bin", ByteArray(1024 * 1024) { (it % 256).toByte() })
+          pumpVirtualAndRealTime(iterations = 5, virtualStepMs = 10, realSleepMs = 20)
+        }
+      }
+      assertNull(seen.value.first(), "nothing in flight before the send")
+      assertTrue(seen.value.any { it is MessengerSendProgress.InProgress && it.percentage > 0 }, "got ${seen.value}")
+      assertTrue(seen.value.none { it?.isCompleted() == true }, "terminal states must not leak, got ${seen.value}")
+      assertNull(seen.value.last(), "a finished send must not stay in flight, got ${seen.value}")
+      assertEquals(listOf<MessengerSendProgress?>(null), seenByOther.value)
+    } finally {
+      observer.cancel()
+    }
+  }
 
   @Test
   fun testSendFileFromClientToServer() = integrationTest(timeout = 60.seconds) {

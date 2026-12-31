@@ -32,8 +32,13 @@ import com.carlom.klardrop.common.utils.logLocal
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,6 +53,17 @@ public interface Messenger {
   public fun send(deviceId: String, messageRequest: SendMessageRequest): Flow<MessengerSendProgress>
 
   public fun receive(): Flow<Pair<String, Flow<ReceiveMessageUpdate>>>
+
+  /**
+   * Live progress of the oldest file send currently in flight to [deviceId], whoever started it,
+   * or null while there is none. Starts with the current value and never carries a terminal state:
+   * a finished send simply stops being in flight.
+   *
+   * The flow returned by [send] only reaches the caller that started the transfer, but the
+   * transfer outlives that caller: on Android the UI can be destroyed and recreated while the
+   * foreground service keeps the process sending. This is how a new screen picks it back up.
+   */
+  public fun outgoingTransfer(deviceId: String): Flow<MessengerSendProgress?> = flowOf(null)
 }
 
 internal class MessengerImpl(
@@ -66,6 +82,16 @@ internal class MessengerImpl(
 ) : Messenger {
 
   private val messengerScope = coroutines.newScope(SupervisorJob() + coroutines.ioDispatcher)
+
+  private class OutgoingTransfer(val deviceId: String, val progress: MessengerSendProgress)
+
+  /** In-flight file sends by anchor id, oldest first. Backs [outgoingTransfer]. */
+  private val outgoingTransfers = MutableStateFlow<Map<String, OutgoingTransfer>>(emptyMap())
+
+  override fun outgoingTransfer(deviceId: String): Flow<MessengerSendProgress?> =
+    outgoingTransfers
+      .map { transfers -> transfers.values.firstOrNull { it.deviceId == deviceId }?.progress }
+      .distinctUntilChanged()
 
   /** Devices we have already re-dialled once to pick up a post-pairing identity binding. */
   private val authUpgradeAttempted = mutableSetOf<String>()
@@ -124,11 +150,18 @@ internal class MessengerImpl(
         val label = (messageRequest.message as? FileMessage)?.fileName ?: "file"
         runCatching { transferAnchor.begin(anchorId, label, TransferAnchor.Direction.OUTGOING) }
           .onFailure { log("Messenger", "Transfer anchor begin failed for $anchorId", it) }
-        // Mirror live progress into the anchor off the same flow the callers read. Cancelled in
-        // the finally below — `flow` is a hot SharedFlow that never completes on its own, so this
+        outgoingTransfers.update { it + (anchorId to OutgoingTransfer(deviceId, Pending)) }
+        // Mirror live progress into the anchor and [outgoingTransfers] off the same flow the
+        // callers read. Cancelled in the finally below — `flow` is a hot SharedFlow that never completes on its own, so this
         // collector would otherwise keep the send coroutine alive forever.
         launch {
           flow.collect { progress ->
+            if (!progress.isCompleted()) {
+              outgoingTransfers.update { transfers ->
+                // A tick racing the removal below must not resurrect a finished transfer.
+                if (anchorId in transfers) transfers + (anchorId to OutgoingTransfer(deviceId, progress)) else transfers
+              }
+            }
             if (progress is MessengerSendProgress.InProgress) {
               runCatching { transferAnchor.progress(anchorId, progress.percentage) }
             }
@@ -141,6 +174,7 @@ internal class MessengerImpl(
       } finally {
         if (anchored) {
           anchorProgressJob?.cancel()
+          outgoingTransfers.update { it - anchorId }
           runCatching { transferAnchor.end(anchorId) }
             .onFailure { log("Messenger", "Transfer anchor end failed for $anchorId", it) }
         }

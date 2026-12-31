@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -73,6 +74,12 @@ class DeviceChatViewModelTest {
   private class FakeMessenger : Messenger {
     val progress = kotlinx.coroutines.flow.MutableSharedFlow<MessengerSendProgress>(extraBufferCapacity = 8)
     var lastSendRequest: SendMessageRequest? = null
+
+    /** What [Messenger.outgoingTransfer] reports: sends in flight regardless of who started them. */
+    val outgoing = MutableStateFlow<Map<String, MessengerSendProgress>>(emptyMap())
+
+    override fun outgoingTransfer(deviceId: String): Flow<MessengerSendProgress?> =
+      outgoing.map { it[deviceId] }
 
     override fun send(deviceId: String, messageRequest: SendMessageRequest): Flow<MessengerSendProgress> {
       lastSendRequest = messageRequest
@@ -257,6 +264,68 @@ class DeviceChatViewModelTest {
       "fileTransferProgress must clear once the send fails",
     )
     assertEquals("Failed to send message: transport died", vm.uiState.value.error)
+  }
+
+  /**
+   * Android: swiping the app away destroys the screen, but the foreground service keeps the process
+   * (and the send) alive. Reopening the chat builds a new ViewModel that never called send(), so it
+   * must pick the transfer up from the messenger or the bubble sits idle until it finishes.
+   */
+  @Test
+  fun reopenedChat_showsProgressOfSendAlreadyInFlight_thenClears() = runTest(dispatcher) {
+    val messenger = FakeMessenger()
+    val deviceId = "dev00001"
+    messenger.outgoing.value = mapOf(deviceId to MessengerSendProgress.InProgress(40, 400, 1_000))
+
+    val reopened = buildViewModel(messenger, FakeMessageReceiver(), deviceId)
+    val otherChat = buildViewModel(messenger, FakeMessageReceiver(), "dev00002")
+    advanceUntilIdle()
+    assertTrue(reopened.uiState.value.fileTransferActive)
+    assertEquals(0.4f, reopened.uiState.value.fileTransferProgress)
+
+    messenger.outgoing.value = mapOf(deviceId to MessengerSendProgress.InProgress(70, 700, 1_000))
+    advanceUntilIdle()
+    assertEquals(0.7f, reopened.uiState.value.fileTransferProgress)
+    assertFalse(otherChat.uiState.value.fileTransferActive, "another device's send must not leak into this chat")
+
+    messenger.outgoing.value = emptyMap()
+    advanceUntilIdle()
+    assertFalse(reopened.uiState.value.fileTransferActive)
+    assertNull(reopened.uiState.value.fileTransferProgress)
+  }
+
+  @Test
+  fun reopenedChat_showsAwaitingRecipient_forSendAlreadyInFlight() = runTest(dispatcher) {
+    val messenger = FakeMessenger()
+    messenger.outgoing.value = mapOf("dev00001" to MessengerSendProgress.AwaitingRecipient)
+
+    val vm = buildViewModel(messenger, FakeMessageReceiver())
+    advanceUntilIdle()
+
+    assertTrue(vm.uiState.value.fileTransferActive)
+    assertEquals("Waiting for the recipient to accept…", vm.uiState.value.fileTransferStatusText)
+  }
+
+  /** A send started from the reopened chat owns the UI; the older one takes it back afterwards. */
+  @Test
+  fun reopenedChat_ownSendTakesPrecedence_thenResumesOlderTransfer() = runTest(dispatcher) {
+    val messenger = FakeMessenger()
+    messenger.outgoing.value = mapOf("dev00001" to MessengerSendProgress.InProgress(40))
+    val vm = buildViewModel(messenger, FakeMessageReceiver())
+    advanceUntilIdle()
+
+    vm.sendFiles(listOf(PlatformFile(Path("/tmp", "second.mp4"))))
+    advanceUntilIdle()
+    assertEquals("Preparing to send…", vm.uiState.value.fileTransferStatusText)
+
+    messenger.progress.emit(MessengerSendProgress.InProgress(10))
+    messenger.outgoing.value = mapOf("dev00001" to MessengerSendProgress.InProgress(50))
+    advanceUntilIdle()
+    assertEquals(0.1f, vm.uiState.value.fileTransferProgress, "two sends must not fight over one bar")
+
+    messenger.progress.emit(MessengerSendProgress.Completed)
+    advanceUntilIdle()
+    assertEquals(0.5f, vm.uiState.value.fileTransferProgress)
   }
 
   @Test

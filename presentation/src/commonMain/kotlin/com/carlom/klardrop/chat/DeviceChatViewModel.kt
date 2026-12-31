@@ -29,6 +29,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -59,6 +61,12 @@ public class DeviceChatViewModel internal constructor(
   // Rate window for [onTransferProgress]; reset by [transferIdle] so each transfer measures itself.
   private var windowStartMs = 0L
   private var windowStartBytes = 0L
+
+  /**
+   * [sendFiles] calls from this instance still running. While non-zero they drive the transfer
+   * state themselves, so the messenger-wide view collected in [init] stays out of the way.
+   */
+  private val ownFileSends = MutableStateFlow(0)
 
   private val _uiState = MutableStateFlow(ChatUiState())
   public val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -139,6 +147,26 @@ public class DeviceChatViewModel internal constructor(
           else -> Unit
         }
       }
+    }
+
+    // Pick up a file send this instance didn't start: one begun before the screen was closed and
+    // reopened (the transfer outlives the ViewModel), or from the share sheet.
+    viewModelScope.launch {
+      var attached = false
+      combine(messenger.outgoingTransfer(deviceId), ownFileSends) { progress, own ->
+        progress.takeIf { own == 0 }
+      }
+        .distinctUntilChanged()
+        .collect { progress ->
+          if (progress != null) {
+            attached = true
+            onFileSendProgress(progress)
+          } else if (attached) {
+            attached = false
+            // Not when one of our own sends just took over: it has already set its own state.
+            if (ownFileSends.value == 0) transferIdle()
+          }
+        }
     }
   }
 
@@ -253,6 +281,7 @@ public class DeviceChatViewModel internal constructor(
     if (files.isEmpty()) return
 
     viewModelScope.launch {
+      ownFileSends.update { it + 1 }
       try {
         // Feedback from the instant the user hits send. Nothing is on screen yet — the chat
         // bubble only appears once FileMessageHandler inserts its rows, which happens after
@@ -290,6 +319,7 @@ public class DeviceChatViewModel internal constructor(
         // an empty resolve, or a throw before the first send. Without this the banner would
         // stay up forever.
         transferIdle()
+        ownFileSends.update { it - 1 }
       }
     }
   }
@@ -319,6 +349,20 @@ public class DeviceChatViewModel internal constructor(
       elapsedMs = now - windowStartMs,
     )
     _uiState.update { it.transferring(fraction = fraction, stats = stats) }
+  }
+
+  /** Render one file-send state, whether it comes from our own [sendFiles] or an older send. */
+  private fun onFileSendProgress(progress: MessengerSendProgress) {
+    when (progress) {
+      is MessengerSendProgress.InProgress ->
+        onTransferProgress(progress.percentage / 100f, progress.bytesTransferred, progress.totalBytes)
+      is MessengerSendProgress.AwaitingRecipient ->
+        _uiState.update { it.transferring(fraction = null, statusText = "Waiting for the recipient to accept…") }
+      MessengerSendProgress.Pending ->
+        _uiState.update { it.transferring(fraction = null, statusText = "Connecting…") }
+      is MessengerSendProgress.Completed, is MessengerSendProgress.Error ->
+        transferIdle()
+    }
   }
 
   private fun transferIdle() {
@@ -374,16 +418,7 @@ public class DeviceChatViewModel internal constructor(
       .untilCompleted()
       .collect { progress ->
         finalStatus = progress
-        when (progress) {
-          is MessengerSendProgress.InProgress ->
-            onTransferProgress(progress.percentage / 100f, progress.bytesTransferred, progress.totalBytes)
-          is MessengerSendProgress.AwaitingRecipient ->
-            _uiState.update { it.transferring(fraction = null, statusText = "Waiting for the recipient to accept…") }
-          MessengerSendProgress.Pending ->
-            _uiState.update { it.transferring(fraction = null, statusText = "Connecting…") }
-          is MessengerSendProgress.Completed, is MessengerSendProgress.Error ->
-            transferIdle()
-        }
+        onFileSendProgress(progress)
       }
 
     val error = finalStatus as? MessengerSendProgress.Error
